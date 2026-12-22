@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "title": "Sound Physics Perfected — Bedrock",
+  "description": "SPP ray-traced audio settings. Defaults match the Java SPP mod.",
+  "properties": {
+    "version": { "type": "integer", "title": "Version", "readOnly": true },
+    "enabled": { "type": "boolean", "title": "Enabled", "description": "Master switch for SPP audio processing." },
+    "raysCast": { "type": "integer", "title": "Rays Cast", "description": "Listener-origin Fibonacci ray count per trace.", "minimum": 0, "maximum": 2000 },
+    "raysBounced": { "type": "integer", "title": "Rays Bounced", "description": "Reflection bounces per ray.", "minimum": 0, "maximum": 8 },
+    "maxRayLength": { "type": "integer", "title": "Max Ray Length", "description": "Ray segment length in chunks (16 blocks each).", "minimum": 1, "maximum": 16 },
+    "procRange": { "type": "integer", "title": "Process Range", "description": "Sounds farther than this (blocks) are left to vanilla. -1 disables.", "minimum": -1, "maximum": 512 },
+    "volumeMultiplier": { "type": "number", "title": "Volume Multiplier", "minimum": 0.0, "maximum": 4.0 },
+    "tickRate": { "type": "integer", "title": "Tick Rate", "description": "SPP wrapper update cadence (kept for parity).", "minimum": 0, "maximum": 40 },
+    "permeation": { "type": "boolean", "title": "Permeation", "description": "Enable red-ray permeation (sound through blocks)." },
+    "attenuationType": { "type": "integer", "title": "Attenuation Type", "description": "0 InverseSquare, 1 Linear, 2 VercidiumInverseSquare, 3 VercidiumLinear.", "minimum": 0, "maximum": 3 },
+    "barrierAsAir": { "type": "boolean", "title": "Barrier As Air", "description": "Treat barrier blocks as air for raycasts." },
+    "useExplosionResistance": { "type": "boolean", "title": "Use Explosion Resistance", "description": "Weight permeation by block explosion resistance." },
+    "shortcutDirectionality": { "type": "boolean", "title": "Shortcut Directionality", "description": "Snap to true position when line of sight is clear." },
+    "reverb": { "type": "boolean", "title": "Reverb", "description": "Room reverb telemetry (DSP output pending in 0.1.0)." },
+    "doppler": { "type": "boolean", "title": "Doppler", "description": "Pitch shift for moving sounds." },
+    "debug": { "type": "integer", "title": "Debug", "description": "0 Off, 1 Chat, 2 ActionBar.", "minimum": 0, "maximum": 2 },
+    "soundBlacklist": { "type": "array", "title": "Sound Blacklist", "description": "Substrings; matching sounds bypass SPP.", "items": { "type": "string" } },
+    "soundTickBlacklist": { "type": "array", "title": "Sound Tick Blacklist", "description": "Substrings; matching sounds bypass SPP.", "items": { "type": "string" } }
+  }
+}

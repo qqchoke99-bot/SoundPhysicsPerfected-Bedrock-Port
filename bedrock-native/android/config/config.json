@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "enabled": true,
+  "raysCast": 200,
+  "raysBounced": 3,
+  "maxRayLength": 4,
+  "procRange": 200,
+  "volumeMultiplier": 1.0,
+  "tickRate": 10,
+  "permeation": true,
+  "attenuationType": 3,
+  "barrierAsAir": true,
+  "useExplosionResistance": true,
+  "shortcutDirectionality": true,
+  "reverb": true,
+  "doppler": true,
+  "debug": 0,
+  "soundBlacklist": [],
+  "soundTickBlacklist": []
+}

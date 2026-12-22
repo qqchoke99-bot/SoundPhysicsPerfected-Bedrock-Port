@@ -1,0 +1,103 @@
+name: Build SPP Bedrock (Android)
+
+on:
+  push:
+    paths:
+      - "bedrock-native/**"
+      - ".github/workflows/build-bedrock.yml"
+  pull_request:
+    paths:
+      - "bedrock-native/**"
+      - ".github/workflows/build-bedrock.yml"
+  workflow_dispatch:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and run SPP core host tests
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra \
+            -I bedrock-native/spp-core/include \
+            bedrock-native/spp-core/src/acoustics/*.cpp \
+            bedrock-native/spp-core/src/runtime/*.cpp \
+            bedrock-native/spp-core/tests/spp_core_tests.cpp \
+            -o /tmp/spp_core_tests
+          /tmp/spp_core_tests
+
+  android-build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ninja-build unzip
+
+      - name: Download Android NDK r28c (28.2.13676358)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/ndk.zip \
+            https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
+          unzip -q /tmp/ndk.zip -d "$HOME/ndk"
+          echo "ANDROID_NDK_HOME=$HOME/ndk/android-ndk-r28c" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$HOME/ndk/android-ndk-r28c" >> "$GITHUB_PATH"
+          "$HOME/ndk/android-ndk-r28c/ndk/ndk-version" || true
+
+      - name: Show tool versions
+        run: |
+          cmake --version
+          ninja --version
+          "$ANDROID_NDK_HOME/ndk/ndk-build" --version 2>/dev/null || true
+
+      - name: Build .levipack
+        run: |
+          set -euo pipefail
+          bash ./bedrock-native/android/scripts/package.sh arm64-v8a
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spp-bedrock-build-logs
+          path: bedrock-native/android/build-arm64-v8a
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # GitHub's results/blob storage is sometimes unreachable from the dev
+      # sandbox, so mirror the failure log into a commit comment (stored in the
+      # main GitHub DB, reachable via api.github.com) that the sandbox can read.
+      - name: Mirror build error to a commit comment
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cd bedrock-native/android/build-arm64-v8a
+          {
+            echo "Run: ${GITHUB_RUN_ID}"
+            echo
+            echo "=== configure.log (tail) ==="
+            tail -n 150 configure.log 2>/dev/null || true
+            echo
+            echo "=== build.log (tail) ==="
+            tail -n 250 build.log 2>/dev/null || true
+          } > /tmp/err.txt
+          gh api -X POST "repos/${{ github.repository }}/commits/${GITHUB_SHA}/comments" \
+            -f body="$(cat /tmp/err.txt)"
+
+      - name: Upload .levipack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: spp-bedrock-0.1.0-android-arm64
+          path: bedrock-native/android/build-arm64-v8a/*.levipack
+          if-no-files-found: error
+          retention-days: 30

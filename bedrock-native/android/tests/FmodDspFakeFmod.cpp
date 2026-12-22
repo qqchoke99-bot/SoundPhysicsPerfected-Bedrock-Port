@@ -27,6 +27,7 @@ void *g_chChannel[kMaxChannelChains];
 FakeDsp *g_chDsp[kMaxChannelChains];
 int g_chCount = 0;
 int g_failChannelAdd = 0;
+int g_failChannelRemove = 0;
 int g_channelAdds = 0;
 int g_channelRemoves = 0;
 
@@ -154,6 +155,8 @@ int FakeChannelAddDsp(void *channel, int index, void *dspHandle) {
 }
 
 int FakeChannelRemoveDsp(void *channel, void *dspHandle) {
+    if (g_failChannelRemove)
+        return 22;
     for (int i = 0; i < g_chCount; ++i) {
         if (g_chChannel[i] == channel && g_chDsp[i] == dspHandle) {
             for (int j = i; j + 1 < g_chCount; ++j) {
@@ -170,6 +173,7 @@ int FakeChannelRemoveDsp(void *channel, void *dspHandle) {
 
 // Test controls.
 void FAKE_SetFailChannelAdd(int value) { g_failChannelAdd = value; }
+void FAKE_SetFailChannelRemove(int value) { g_failChannelRemove = value; }
 int FAKE_ChannelChainCount() { return g_chCount; }
 int FAKE_ChannelAdds() { return g_channelAdds; }
 int FAKE_ChannelRemoves() { return g_channelRemoves; }

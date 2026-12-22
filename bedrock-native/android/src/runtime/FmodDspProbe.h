@@ -95,8 +95,12 @@ void resume() noexcept;
 // plugindata (offset 8), which the create callback sets. If that routing ever
 // fails, the read counts it as unrouted and still copies audio unchanged.
 //
-// Pass-through only for now. The per-slot wet path comes after this is verified
-// on device. Off until setChannelTapEnabled(true); shutdown() turns it off.
+// Pass-through unless a ChannelWetHook is installed. Off until
+// setChannelTapEnabled(true); shutdown() turns it off.
+//
+// A slot whose removeDSP fails is kept reserved (not reused). The DSP may still
+// be on the old channel, and reusing its slot would mix two channels in one
+// bridge slot. Such slots are counted in removeFailed and cannot be reclaimed.
 inline constexpr std::size_t kChannelSlots = 32;
 
 struct ChannelStats {
@@ -126,6 +130,35 @@ int attachChannel(void *fmodChannel) noexcept;
 void detachChannel(void *fmodChannel, bool alive) noexcept;
 [[nodiscard]] ChannelStats channelSnapshot();
 [[nodiscard]] std::string channelStatusLine();
+
+// Per-channel wet path hooks (EFX variant, installed by ChannelWetPath).
+//
+// ChannelLifecycle: attached(slot) runs with the FMOD DSP lock held, before
+// addDSP. detached(slot) runs with the lock held, before removeDSP. The mixer
+// cannot be inside the wet hook while either runs, so the bridge can be
+// activated and deactivated safely.
+//
+// ChannelWetHook: run(slot, in, out) runs on the mixer thread for each routed
+// channel read. It writes `out` (length * channels floats). Lock-free.
+//
+// With no hooks installed the channel read is a plain copy, as before.
+struct ChannelLifecycle {
+    void (*attached)(void *context, int slot) noexcept;
+    void (*detached)(void *context, int slot) noexcept;
+    void *context;
+};
+
+struct ChannelWetHook {
+    void (*run)(void *context, int slot, const float *in, float *out, unsigned int length,
+                int channels) noexcept;
+    void *context;
+};
+
+// The caller keeps the pointed-to object alive until it clears the hook (nullptr).
+void setChannelLifecycle(const ChannelLifecycle *lifecycle) noexcept;
+void setChannelWetHook(const ChannelWetHook *hook) noexcept;
+// Pool slot for an attached channel, or -1.
+[[nodiscard]] int slotOfChannel(void *fmodChannel) noexcept;
 
 namespace detail {
 // Exposed for the host tests. The FMOD mixer calls this through the DSP description.

@@ -39,6 +39,7 @@ struct FakeControls {
     void *(*systemHandle)();
     int (*mix)(float *, float *, unsigned int, int);
     void (*setFailChannelAdd)(int);
+    void (*setFailChannelRemove)(int);
     int (*channelChainCount)();
     int (*channelAdds)();
     int (*channelRemoves)();
@@ -56,12 +57,49 @@ static FakeControls loadFake(void *lib) {
     f.systemHandle = reinterpret_cast<void *(*)()>(dlsym(lib, "FAKE_SystemHandle"));
     f.mix = reinterpret_cast<int (*)(float *, float *, unsigned int, int)>(dlsym(lib, "FAKE_Mix"));
     f.setFailChannelAdd = reinterpret_cast<void (*)(int)>(dlsym(lib, "FAKE_SetFailChannelAdd"));
+    f.setFailChannelRemove = reinterpret_cast<void (*)(int)>(dlsym(lib, "FAKE_SetFailChannelRemove"));
     f.channelChainCount = reinterpret_cast<int (*)()>(dlsym(lib, "FAKE_ChannelChainCount"));
     f.channelAdds = reinterpret_cast<int (*)()>(dlsym(lib, "FAKE_ChannelAdds"));
     f.channelRemoves = reinterpret_cast<int (*)()>(dlsym(lib, "FAKE_ChannelRemoves"));
     f.mixChannel = reinterpret_cast<int (*)(void *, float *, float *, unsigned int, int)>(
         dlsym(lib, "FAKE_MixChannel"));
     return f;
+}
+
+constexpr unsigned int kFrames = 512;
+
+// ---- Wet-path hook recorder (lifecycle and per-block hook contract) ----
+struct HookRecorder {
+    const FakeControls *fake = nullptr;
+    int attachedCalls = 0, detachedCalls = 0, wetCalls = 0;
+    int lastAttachedSlot = -1, lastDetachedSlot = -1, lastWetSlot = -1;
+    std::uint64_t addsAtAttach = 0, removesAtDetach = 0;
+    unsigned int lastLength = 0;
+    int lastChannels = 0;
+};
+
+void recordAttached(void *context, int slot) noexcept {
+    auto *r = static_cast<HookRecorder *>(context);
+    ++r->attachedCalls;
+    r->lastAttachedSlot = slot;
+    r->addsAtAttach = r->fake->channelAdds();
+}
+
+void recordDetached(void *context, int slot) noexcept {
+    auto *r = static_cast<HookRecorder *>(context);
+    ++r->detachedCalls;
+    r->lastDetachedSlot = slot;
+    r->removesAtDetach = r->fake->channelRemoves();
+}
+
+void wetRun(void *context, int slot, const float *, float *out, unsigned int length, int channels) noexcept {
+    auto *r = static_cast<HookRecorder *>(context);
+    ++r->wetCalls;
+    r->lastWetSlot = slot;
+    r->lastLength = length;
+    r->lastChannels = channels;
+    for (std::size_t i = 0; i < static_cast<std::size_t>(length) * static_cast<std::size_t>(channels); ++i)
+        out[i] = 0.25f;
 }
 
 int main(int argc, char **argv) {
@@ -193,6 +231,73 @@ int main(int argc, char **argv) {
     const std::uint64_t noSlotBefore = fp::channelSnapshot().noSlot;
     CHECK(fp::attachChannel(reinterpret_cast<void *>(0x9000)) == -1);
     CHECK(fp::channelSnapshot().noSlot == noSlotBefore + 1);
+
+
+    // ---- Wet-path hooks ----
+    // Free the slots the exhaustion check filled, so the hook checks have room.
+    for (int i = 0; i < static_cast<int>(fp::kChannelSlots); ++i)
+        fp::detachChannel(reinterpret_cast<void *>(static_cast<std::uintptr_t>(0x2000 + i * 16)), false);
+
+    HookRecorder rec;
+    rec.fake = &fake;
+    const fp::ChannelLifecycle life{&recordAttached, &recordDetached, &rec};
+    const fp::ChannelWetHook wet{&wetRun, &rec};
+    fp::setChannelLifecycle(&life);
+    fp::setChannelWetHook(&wet);
+
+    // Attach: lifecycle runs before addDSP, and the slot matches the return value.
+    const std::uint64_t addsBefore = fake.channelAdds();
+    const void *const chA = reinterpret_cast<void *>(static_cast<std::uintptr_t>(0x7000));
+    const int slotA = fp::attachChannel(const_cast<void *>(chA));
+    CHECK(slotA >= 0);
+    CHECK(rec.attachedCalls == 1 && rec.lastAttachedSlot == slotA);
+    CHECK(rec.addsAtAttach == addsBefore);
+    CHECK(static_cast<std::uint64_t>(fake.channelAdds()) == addsBefore + 1);
+
+    // The routed read goes through the wet hook with the slot, length, and channels.
+    std::vector<float> hookIn(kFrames * 2, 0.5f), hookOut(kFrames * 2, 0.0f);
+    CHECK(fake.mixChannel(const_cast<void *>(chA), hookIn.data(), hookOut.data(), kFrames, 2) == 0);
+    CHECK(rec.wetCalls == 1 && rec.lastWetSlot == slotA);
+    CHECK(rec.lastLength == kFrames && rec.lastChannels == 2);
+    CHECK(hookOut[0] == 0.25f && hookOut[hookOut.size() - 1] == 0.25f);
+
+    // Detach: lifecycle runs before removeDSP, and the slot is released on success.
+    const std::uint64_t removesBefore = fake.channelRemoves();
+    fp::detachChannel(const_cast<void *>(chA), false);
+    CHECK(rec.detachedCalls == 1 && rec.lastDetachedSlot == slotA);
+    CHECK(rec.removesAtDetach == removesBefore);
+    CHECK(static_cast<std::uint64_t>(fake.channelRemoves()) == removesBefore + 1);
+    CHECK(fp::slotOfChannel(const_cast<void *>(chA)) == -1);
+
+    // A failed removal keeps its slot reserved. The lifecycle still runs, and the
+    // next channel does not get the same slot.
+    fake.setFailChannelRemove(1);
+    const void *const chB = reinterpret_cast<void *>(static_cast<std::uintptr_t>(0x7010));
+    const int slotB = fp::attachChannel(const_cast<void *>(chB));
+    CHECK(slotB >= 0);
+    const std::uint32_t inUseBeforeFail = fp::channelSnapshot().inUse;
+    const std::uint64_t removeFailBefore = fp::channelSnapshot().removeFailed;
+    fp::detachChannel(const_cast<void *>(chB), false);
+    fake.setFailChannelRemove(0);
+    CHECK(rec.detachedCalls == 2 && rec.lastDetachedSlot == slotB);
+    CHECK(fp::channelSnapshot().removeFailed == removeFailBefore + 1);
+    CHECK(fp::channelSnapshot().inUse == inUseBeforeFail);
+    CHECK(fp::slotOfChannel(const_cast<void *>(chB)) == slotB);
+    const void *const chC = reinterpret_cast<void *>(static_cast<std::uintptr_t>(0x7020));
+    const int slotC = fp::attachChannel(const_cast<void *>(chC));
+    CHECK(slotC >= 0 && slotC != slotB);
+
+    // With the hook cleared, the routed read is a plain copy again.
+    fp::setChannelWetHook(nullptr);
+    std::vector<float> cIn(kFrames * 2), cOut(kFrames * 2, 0.0f);
+    for (std::size_t i = 0; i < cIn.size(); ++i)
+        cIn[i] = static_cast<float>(i % 7) * 0.01f;
+    CHECK(fake.mixChannel(const_cast<void *>(chC), cIn.data(), cOut.data(), kFrames, 2) == 0);
+    CHECK(std::memcmp(cIn.data(), cOut.data(), cIn.size() * sizeof(float)) == 0);
+    CHECK(rec.wetCalls == 1);
+
+    fp::detachChannel(const_cast<void *>(chC), false);
+    fp::setChannelLifecycle(nullptr);
 
     // Shutdown turns the channel tap off, so no new attaches happen.
     fp::shutdown();

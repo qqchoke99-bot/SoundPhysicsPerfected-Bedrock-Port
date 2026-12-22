@@ -167,6 +167,8 @@ FmodResult onRelease(void *) noexcept {
 // build/resolve flags. The mixer thread never takes it.
 std::mutex g_chMutex;
 ChannelDspPool<kChannelSlots> g_chPool;
+std::atomic<const ChannelLifecycle *> g_chLifecycle{nullptr};
+std::atomic<const ChannelWetHook *> g_chWetHook{nullptr};
 FmodDsp *g_chDsp[kChannelSlots] = {};
 FmodDspDescription g_chDescription{};
 bool g_chResolved = false;
@@ -395,6 +397,11 @@ int channelRead(void *state, float *inBuffer, float *outBuffer, unsigned int len
         g_chPeak.store(peak, std::memory_order_relaxed);
 
     *outChannels = inChannels;
+    const ChannelWetHook *hook = g_chWetHook.load(std::memory_order_acquire);
+    if (hook != nullptr && hook->run != nullptr && slotWord != 0 && slotWord <= kChannelSlots) {
+        hook->run(hook->context, static_cast<int>(slotWord - 1), inBuffer, outBuffer, length, inChannels);
+        return 0;
+    }
     std::memcpy(outBuffer, inBuffer, count * sizeof(float));
     return 0;
 }
@@ -632,9 +639,16 @@ int attachChannel(void *fmodChannel) noexcept {
         g_chAttachFailed.fetch_add(1, std::memory_order_relaxed);
         return -1;
     }
+    // Lifecycle before add, under the lock: the bridge slot is live before the
+    // DSP can be reached from the mixer.
+    if (const ChannelLifecycle *life = g_chLifecycle.load(std::memory_order_acquire); life != nullptr && life->attached)
+        life->attached(life->context, slot);
     const int rc = g_chAdd(fmodChannel, kChannelDspHead, g_chDsp[slot]);
     g_chApi.unlockDsp(system);
     if (rc != 0) {
+        if (const ChannelLifecycle *life = g_chLifecycle.load(std::memory_order_acquire);
+            life != nullptr && life->detached)
+            life->detached(life->context, slot);
         g_chPool.release(slot);
         g_chAttachFailed.fetch_add(1, std::memory_order_relaxed);
         return -1;
@@ -653,16 +667,39 @@ void detachChannel(void *fmodChannel, bool alive) noexcept {
         return;
     FmodSystem *const system = g_system.load(std::memory_order_acquire);
     bool removed = false;
-    if (g_chRemove != nullptr && system != nullptr && g_chApi.lockDsp(system) == 0) {
-        removed = g_chRemove(fmodChannel, g_chDsp[slot]) == 0;
+    const bool locked = system != nullptr && g_chApi.lockDsp(system) == 0;
+    if (locked) {
+        // Lifecycle before remove, under the lock: no mixer call can reach this slot after it.
+        if (const ChannelLifecycle *life = g_chLifecycle.load(std::memory_order_acquire);
+            life != nullptr && life->detached)
+            life->detached(life->context, slot);
+        removed = g_chRemove != nullptr && g_chRemove(fmodChannel, g_chDsp[slot]) == 0;
         g_chApi.unlockDsp(system);
     }
-    if (removed)
+    if (removed) {
         g_chDetached.fetch_add(1, std::memory_order_relaxed);
-    else
+        g_chPool.release(slot);
+    } else {
+        // The DSP may still be on this channel. Keep the slot reserved so no other
+        // channel is routed into it. The slot is not reclaimed (counted in removeFailed).
         g_chRemoveFailed.fetch_add(1, std::memory_order_relaxed);
-    // The slot is freed even on a failed removal, so the pool cannot leak.
-    g_chPool.release(slot);
+    }
+}
+
+void setChannelLifecycle(const ChannelLifecycle *lifecycle) noexcept {
+    g_chLifecycle.store(lifecycle, std::memory_order_release);
+}
+
+void setChannelWetHook(const ChannelWetHook *hook) noexcept {
+    g_chWetHook.store(hook, std::memory_order_release);
+}
+
+int slotOfChannel(void *fmodChannel) noexcept {
+    if (fmodChannel == nullptr)
+        return -1;
+    std::lock_guard<std::mutex> lock(g_chMutex);
+    const int slot = g_chPool.find(keyOf(fmodChannel));
+    return slot == ChannelDspPool<kChannelSlots>::kNone ? -1 : slot;
 }
 
 ChannelStats channelSnapshot() {

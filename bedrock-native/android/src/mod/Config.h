@@ -28,6 +28,8 @@ struct ModConfig {
     bool useExplosionResistance = true;
     bool shortcutDirectionality = true;
     bool reverb = true;
+    // Kill switch for the per-channel OpenAL wet path (EFX variant only). Off by default.
+    bool channelWetPath = false;
     bool doppler = true;
     int debug = 0; // spp::config::DebugType
     std::vector<std::string> soundBlacklist;
@@ -84,6 +86,8 @@ template <> struct pl::config::Schema<spp_bedrock::ModConfig> {
                     .description = "Snap to true position when line of sight is clear."};
         if (name == "reverb")
             return {.title = "Reverb", .description = "Room reverb telemetry (DSP output pending in 0.1.0)."};
+        if (name == "channelWetPath")
+            return {.title = "Channel wet path", .description = "EFX variant only. Renders reverb through OpenAL per 3D channel. Off by default. Read when the mod is enabled."};
         if (name == "doppler")
             return {.title = "Doppler", .description = "Pitch shift for moving sounds."};
         if (name == "debug")

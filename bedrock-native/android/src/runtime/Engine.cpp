@@ -20,8 +20,14 @@
 #include "runtime/BedrockWorld.h"
 #include "runtime/LiveRtti.hpp"
 #include "runtime/FmodTap.h"
+#ifdef SPP_OPENAL_PROBE
+#include "runtime/ChannelWetPath.h"
+#endif
 #include "spp/acoustics/Doppler.hpp"
 #include "spp/acoustics/ListenerRayTracer.hpp"
+#include "spp/acoustics/RoomReverb.hpp"
+#include <utility>
+#include <vector>
 #include "spp/runtime/RuntimeGate.hpp"
 #include "spp/runtime/SoundLifecycle.hpp"
 
@@ -367,6 +373,13 @@ std::uint64_t Engine::onFrame(void *clientInstance) noexcept {
     g_traces.fetch_add(1, std::memory_order_relaxed);
     bump(Stage::Traced);
 
+#ifdef SPP_OPENAL_PROBE
+    // Wet path (kill switch: channelWetPath). Collected per channel, applied once below.
+    const bool wetOn = spp_bedrock::wetpath::running();
+    std::vector<std::pair<void *, float>> wetMuffles;
+    if (wetOn)
+        wetMuffles.reserve(emitters.size());
+#endif
     for (const auto &emitter : emitters) {
         const auto found = trace.emitters.find(emitter.id);
         if (found == trace.emitters.end())
@@ -375,9 +388,17 @@ std::uint64_t Engine::onFrame(void *clientInstance) noexcept {
         const auto solution = spp::acoustics::ListenerRayTracer::playback(
             emitter, found->second.average, trace.raysHitSurface, listener, velocity, emitterVelocity, world,
             sppConfig);
-        FmodTap::applyGainPitch(reinterpret_cast<void *>(static_cast<std::uintptr_t>(emitter.id)),
-                                static_cast<float>(solution.gain), static_cast<float>(solution.pitch));
+        void *const channelPtr = reinterpret_cast<void *>(static_cast<std::uintptr_t>(emitter.id));
+        FmodTap::applyGainPitch(channelPtr, static_cast<float>(solution.gain), static_cast<float>(solution.pitch));
+#ifdef SPP_OPENAL_PROBE
+        if (wetOn)
+            wetMuffles.emplace_back(channelPtr, static_cast<float>(solution.muffle));
+#endif
     }
+#ifdef SPP_OPENAL_PROBE
+    if (wetOn)
+        spp_bedrock::wetpath::applyFrame(spp::acoustics::eaxReverbParameters(trace.reverb, sppConfig), wetMuffles);
+#endif
 
     FmodTap::reapFinished();
     const auto micros = static_cast<std::uint64_t>(

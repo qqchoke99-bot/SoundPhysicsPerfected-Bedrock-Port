@@ -13,6 +13,9 @@
 #include "runtime/FmodTap.h"
 #ifdef SPP_FMOD_DSP_PROBE
 #include "runtime/FmodDspProbe.h"
+#ifdef SPP_OPENAL_PROBE
+#include "runtime/ChannelWetPath.h"
+#endif
 #endif
 
 namespace spp_bedrock {
@@ -81,6 +84,16 @@ bool SppBedrockMod::enable() {
     spp_bedrock::fmod_dsp_probe::resume();
     spp_bedrock::fmod_dsp_probe::setChannelTapEnabled(true);
 #endif
+#ifdef SPP_OPENAL_PROBE
+    // Kill switch: the wet path stays off unless channelWetPath is set. Off, the
+    // channel DSPs remain plain pass-through.
+    if (mConfig.channelWetPath) {
+        if (spp_bedrock::wetpath::start(48000))
+            getSelf().getLogger().info("Channel wet path started (channelWetPath=true)");
+        else
+            getSelf().getLogger().warn("Channel wet path unavailable; channels stay dry");
+    }
+#endif
     startWatcher();
     return true;
 }
@@ -90,6 +103,9 @@ bool SppBedrockMod::disable() {
     stopWatcher();
     Engine::setActive(false);
     Engine::uninstall();
+#ifdef SPP_OPENAL_PROBE
+    spp_bedrock::wetpath::stop();
+#endif
 #ifdef SPP_FMOD_DSP_PROBE
     spp_bedrock::fmod_dsp_probe::shutdown();
 #endif
@@ -102,6 +118,9 @@ bool SppBedrockMod::unload() {
     stopWatcher();
     Engine::setActive(false);
     Engine::uninstall();
+#ifdef SPP_OPENAL_PROBE
+    spp_bedrock::wetpath::stop();
+#endif
 #ifdef SPP_FMOD_DSP_PROBE
     spp_bedrock::fmod_dsp_probe::shutdown();
 #endif
@@ -258,6 +277,9 @@ void SppBedrockMod::watcherLoop() {
 #ifdef SPP_FMOD_DSP_PROBE
         self.getLogger().info("{}", spp_bedrock::fmod_dsp_probe::statusLine());
         self.getLogger().info("{}", spp_bedrock::fmod_dsp_probe::channelStatusLine());
+#endif
+#ifdef SPP_OPENAL_PROBE
+        self.getLogger().info("{}", spp_bedrock::wetpath::statusLine());
 #endif
     }
 }

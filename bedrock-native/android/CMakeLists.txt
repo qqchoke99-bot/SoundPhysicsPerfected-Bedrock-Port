@@ -82,6 +82,8 @@ if(SPP_ENABLE_OPENAL_EFX)
         src/audio/PcmBridge.cpp
         src/audio/WetRenderer.cpp
         src/audio/OpenAlProbe.cpp
+        src/audio/ChannelBridge.cpp
+        src/audio/ChannelWetWorker.cpp
     )
     target_include_directories(spp_efx_adapter PRIVATE src)
     target_compile_options(spp_efx_adapter PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
@@ -136,7 +138,7 @@ if(SPP_ENABLE_OPENAL_EFX)
     # table, so they cannot clash with other libraries in the process.
     # The FMOD custom-DSP pass-through probe is part of the same gated transport.
     # It is compiled only here, so the shipped build has no DSP code.
-    target_sources(${MOD_LIBRARY_NAME} PRIVATE src/runtime/FmodDspProbe.cpp)
+    target_sources(${MOD_LIBRARY_NAME} PRIVATE src/runtime/FmodDspProbe.cpp src/runtime/ChannelWetPath.cpp)
     target_compile_definitions(${MOD_LIBRARY_NAME} PRIVATE SPP_OPENAL_PROBE=1 SPP_FMOD_DSP_PROBE=1)
     target_link_libraries(${MOD_LIBRARY_NAME} PRIVATE spp_efx_adapter OpenAL)
     target_link_options(${MOD_LIBRARY_NAME} PRIVATE "-Wl,--exclude-libs,ALL")

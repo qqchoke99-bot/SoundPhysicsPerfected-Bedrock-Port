@@ -150,6 +150,25 @@ jobs:
             -ldl -o /tmp/fmod_dsp_lifecycle_tests
           /tmp/fmod_dsp_lifecycle_tests /tmp/FmodDspFakeFmod.so
 
+      - name: Build and run channel wet path test (host, fake FMOD, OpenAL null backend)
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            -I bedrock-native/spp-core/include \
+            bedrock-native/android/src/runtime/FmodDspProbe.cpp \
+            bedrock-native/android/src/runtime/ChannelWetPath.cpp \
+            bedrock-native/android/src/audio/ChannelBridge.cpp \
+            bedrock-native/android/src/audio/ChannelWetWorker.cpp \
+            bedrock-native/android/src/audio/OpenAlEfxAdapter.cpp \
+            bedrock-native/android/src/audio/WetRenderer.cpp \
+            bedrock-native/android/src/audio/PcmBridge.cpp \
+            bedrock-native/spp-core/src/runtime/ExternalAudioBridge.cpp \
+            bedrock-native/spp-core/src/acoustics/RoomReverb.cpp \
+            bedrock-native/android/tests/ChannelWetPathTest.cpp \
+            -lopenal -ldl -o /tmp/channel_wet_path_tests
+          ALSOFT_DRIVERS=null /tmp/channel_wet_path_tests /tmp/FmodDspFakeFmod.so
+
   android-build:
     runs-on: ubuntu-latest
     permissions:

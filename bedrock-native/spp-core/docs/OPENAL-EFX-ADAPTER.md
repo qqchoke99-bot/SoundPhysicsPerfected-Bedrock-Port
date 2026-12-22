@@ -195,8 +195,10 @@ is not replaced.
 - Off until `setChannelTapEnabled(true)`. The mod turns it on in `enable()` in the
   EFX variant. `shutdown()` turns it off. Channels already attached keep their
   pass-through DSP until they finish. The DSP only copies audio, so this is harmless.
-- Not wired into the wet path yet. The worker and bridge below are host-tested
-  only. `FmodTap` does not feed them.
+- Removal semantics changed. A slot whose `removeDSP` fails is now kept
+  reserved, not reused. The DSP may still be on the old channel, and reusing its
+  slot would mix two channels in one bridge slot. Such slots are counted in
+  `removeFailed` and are not reclaimed.
 - Device evidence to collect: the `FMOD channel DSP:` status line. `creates=32`,
   `attached` rising with 3D sounds, `unrouted=0` (this checks plugindata offset 8),
   `removeFail` near zero, and `reads`/`nonSilent` rising.
@@ -204,7 +206,32 @@ is not replaced.
   `tests/FmodDspProbeLifecycleTest.cpp` (routing, reuse, failed add, exhaustion,
   shutdown), run against the fake. The fake checks call order, not the ABI.
 
-## Per-channel wet path, host side (not wired, not device-run)
+## Per-channel wet path (EFX variant, kill switch off by default)
+
+Config key `channelWetPath` (default `false`, read when the mod is enabled). With
+the switch on:
+
+- `runtime/FmodDspProbe` calls a lifecycle hook under the FMOD DSP lock. The
+  bridge slot is activated before `addDSP` and deactivated before `removeDSP`.
+  The routed channel read calls a wet hook, which writes the aligned OpenAL block
+  for that slot. Output is that block, or the dry block from two blocks earlier
+  when the block is not ready. FMOD dry is therefore replaced on 3D world
+  channels (the `openal_full` design). UI, 2D, and unknown channels never get a DSP.
+- `runtime/ChannelWetPath` owns the bridge and worker, and applies per trace:
+  the shared reverb send (`eaxReverbParameters(trace.reverb)`) and the direct-path
+  muffle (`directMuffleFilter(1 - permeation)`) to each channel's OpenAL source.
+  Gain and pitch stay on FMOD (`applyGainPitch`), so the OpenAL source is not
+  given its own gain.
+- Stop removes the hooks first, then stops the worker. Channels still attached
+  pass their audio through unchanged.
+- Not verified on device: whether FMOD applies its channel volume and 3D pan
+  after the DSP. If it does, the output has FMOD's attenuation on top of the
+  OpenAL block. The stereo 3D downmix to mono also drops panning in this path.
+  Both need listening tests in the EFX build.
+
+## Per-channel wet path, host side
+
+
 
 - `src/audio/ChannelBridge.{hpp,cpp}`: one `BlockAligner` (lag 2), a dry ring and a
   wet ring per slot. Stereo 3D voices are downmixed to mono and written to every
@@ -220,6 +247,10 @@ is not replaced.
   render) and does not come from the reverb or echo slot. It is wet-only and
   bounded. `ChannelWetWorkerTest` requires the quiet slot to be silent after 128
   samples and its head to stay below the dry level.
+- `ChannelWetPathTest` (host, fake FMOD, OpenAL null backend) runs the wiring:
+  pass-through before start, attach and activation, wet output with the worker
+  ticking (`ticks > 20` under a paced feed), applyFrame clamping, detach,
+  stop returning to pass-through, and restart.
 - Limit: this is one active source per tick. The per-tick budget is not measured
   for many concurrent 3D sources.
 

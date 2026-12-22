@@ -1,5 +1,6 @@
 #include "runtime/BedrockWorld.h"
 #include "runtime/PointerTag.hpp"
+#include "runtime/StateVector.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -129,10 +130,11 @@ std::optional<Vec3> BedrockWorld::actorEyePosition(void *actor) {
     void *component = nullptr;
     std::memcpy(&component,
                 static_cast<const std::byte *>(tag::untagPointer(actor)) + kActorStateVectorOffset, sizeof(component));
-    if (component == nullptr || !isReadable(component, sizeof(Vec3)))
+    if (component == nullptr || !isReadable(component, sizeof(state::StatePosition)))
         return std::nullopt;
-    Vec3 position{};
-    std::memcpy(&position, tag::untagPointer(component), sizeof(position));
+    state::StatePosition raw{};
+    std::memcpy(&raw, tag::untagPointer(component), sizeof(raw));
+    const Vec3 position{static_cast<double>(raw.x), static_cast<double>(raw.y), static_cast<double>(raw.z)};
     if (!finiteWorld(position))
         return std::nullopt;
     return position;

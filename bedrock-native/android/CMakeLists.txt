@@ -42,6 +42,32 @@ set(LEVI_PRELOADER_INCLUDE_DIR "${preloader_android_SOURCE_DIR}/include")
 set(SPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../spp-core" "${CMAKE_CURRENT_BINARY_DIR}/spp-core")
 
+# SPP-owned OpenAL Soft EFX adapter (implements SPP core's ExternalAudioBridgeV1).
+# OFF by default. It is host-tested against OpenAL Soft in CI, but the FMOD-to-
+# OpenAL PCM transport is not verified on device, so the shipped mod does not
+# open a second audio device. When ON, OpenAL Soft is built statically from the
+# pinned release so no second libopenal.so is packaged. The adapter is a separate
+# compilation unit, and SPP core never includes it.
+option(SPP_ENABLE_OPENAL_EFX "Build the OpenAL Soft EFX adapter into the mod" OFF)
+if(SPP_ENABLE_OPENAL_EFX)
+    set(ALSOFT_UTILS OFF CACHE BOOL "" FORCE)
+    set(ALSOFT_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(ALSOFT_TESTS OFF CACHE BOOL "" FORCE)
+    set(ALSOFT_INSTALL OFF CACHE BOOL "" FORCE)
+    set(LIBTYPE STATIC CACHE STRING "" FORCE)
+    FetchContent_Declare(
+        openal_soft
+        GIT_REPOSITORY https://github.com/kcat/openal-soft.git
+        GIT_TAG 1.25.2
+    )
+    FetchContent_MakeAvailable(openal_soft)
+
+    add_library(spp_efx_adapter STATIC src/audio/OpenAlEfxAdapter.cpp)
+    target_include_directories(spp_efx_adapter PRIVATE src)
+    target_compile_options(spp_efx_adapter PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
+    target_link_libraries(spp_efx_adapter PRIVATE OpenAL spp_core)
+endif()
+
 add_library(${MOD_LIBRARY_NAME} SHARED
     src/main.cpp
     src/mod/Config.cpp

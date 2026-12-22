@@ -74,6 +74,9 @@ class OpenAlEfxAdapter {
     // thread that has not set its own. Do not call init while other code in the
     // process uses OpenAL.
     bool init(const char *deviceName) noexcept;
+    // Opens an ALC_SOFT_loopback device that renders into memory. Used by the
+    // wet renderer, which pulls rendered PCM instead of playing it.
+    bool initLoopback(int sampleRate, ALCenum channels, ALCenum sampleType) noexcept;
     void shutdown() noexcept;
     [[nodiscard]] bool ready() const noexcept { return mContext != nullptr; }
 
@@ -111,7 +114,8 @@ class OpenAlEfxAdapter {
     [[nodiscard]] const OpenAlEfxStats &stats() const noexcept { return mStats; }
 
     // Read-back accessors for host tests.
-    [[nodiscard]] ALuint sourceForTest(spp::runtime::AudioSourceHandle handle) const noexcept;
+    [[nodiscard]] ALuint sourceOf(spp::runtime::AudioSourceHandle handle) const noexcept;
+    [[nodiscard]] ALCdevice *device() const noexcept { return mDevice; }
     [[nodiscard]] ALuint directFilterForTest(spp::runtime::AudioSourceHandle handle) const noexcept;
     [[nodiscard]] ALuint reverbSendFilterForTest(spp::runtime::AudioSourceHandle handle) const noexcept;
     // OpenAL Soft cannot query AL_AUXILIARY_SEND_FILTER or AL_DIRECT_FILTER
@@ -123,6 +127,8 @@ class OpenAlEfxAdapter {
     [[nodiscard]] ALuint echoSlotForTest() const noexcept { return mEchoSlot; }
 
   private:
+    bool finishInit() noexcept;
+
     struct SourceRecord {
         ALuint source = 0;
         ALuint directFilter = 0;

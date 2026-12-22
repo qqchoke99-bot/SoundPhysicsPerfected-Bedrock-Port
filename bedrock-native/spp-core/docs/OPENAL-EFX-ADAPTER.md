@@ -1,8 +1,9 @@
 # SPP-owned OpenAL Soft EFX adapter
 
-Status: **host-tested only.** The adapter is not wired into the shipped mod.
-The FMOD-to-OpenAL PCM transport does not exist yet, so nothing audible
-changes on device. Do not describe this as EFX parity or as working occlusion
+Status: **host-tested only.** The adapter and a host-verified PCM transport core
+exist, but neither is wired into the shipped mod. Nothing audible changes on
+device. The FMOD DSP callback that would feed the transport is not built, because
+its ABI is unverified on 1.26.62.1. Do not describe this as EFX parity or as working occlusion
 or reverb until the transport is built and verified on device.
 
 ## Where it lives
@@ -14,6 +15,17 @@ or reverb until the transport is built and verified on device.
 - `bedrock-native/android/tests/OpenAlEfxAdapterTest.cpp`: host test against a
   real OpenAL Soft library, using the null backend (`ALSOFT_DRIVERS=null`). It
   runs in the `host-tests` CI job against `libopenal-dev`.
+- `bedrock-native/android/src/audio/PcmBridge.hpp` / `.cpp`: pure C++ transport
+  core, with no OpenAL or FMOD. `SpscBlockRing` is a bounded single-producer
+  single-consumer block ring. It drops and counts when full. `BlockAligner`
+  runs on the mixer thread. It never allocates, locks, or logs.
+- `bedrock-native/android/src/audio/WetRenderer.hpp` / `.cpp`: renders one
+  source's dry blocks through the adapter's EFX chain on an
+  `ALC_SOFT_loopback` device, and returns the processed samples. `pump()` is the
+  worker loop. It runs on a worker thread, never on the mixer thread.
+- `bedrock-native/android/tests/PcmBridgeTest.cpp` and `WetRendererTest.cpp`:
+  host tests, run in the same CI job. The bridge test also runs under
+  ThreadSanitizer.
 - `bedrock-native/android/CMakeLists.txt`: option `SPP_ENABLE_OPENAL_EFX`
   (default OFF). When ON, it fetches OpenAL Soft 1.25.2, builds it as a
   **shared** `libopenal.so`, and builds `spp_efx_adapter`. Only the host configure
@@ -82,6 +94,36 @@ The host test therefore checks send routing through the adapter's own record
 (`reverbSendIndexForTest` / `echoSendIndexForTest`) and asserts that the set
 calls raised no AL error. Device-side routing is **not** verified by this test.
 
+## Transport core (host-tested, not wired)
+
+Path: FMOD mixer block → `BlockAligner` → `SpscBlockRing` → worker `pump()` →
+`WetRenderer` (OpenAL loopback + EFX chain) → `SpscBlockRing` → `BlockAligner`
+→ FMOD output.
+
+- **Latency is fixed at two FMOD blocks.** Output for block N is the processed
+  block N-2, or the dry block N-2 when the processed block is not ready. Output
+  is never a mix of the two inside one block. The dry fallback has the same
+  latency, so it does not shift timing.
+- **Why two blocks.** OpenAL stops a source whose queue runs dry during a render,
+  and a stopped source produces no effect tail. The renderer therefore keeps one
+  block queued ahead. The first render per source primes with silence. Each later
+  render returns the previous block. Found by test: without the lead, reverb tails
+  were silent.
+- **Gaps reset the source.** If a dry block is dropped upstream (ring full), the
+  worker sees a sequence gap, resets the source, and primes again. The output
+  falls back to dry, and nothing is misaligned.
+- **Single active source.** The loopback device mixes every playing source into
+  one output, so one source must render at a time. Per-source isolation needs a
+  per-source render path and is not built.
+- **Verified by host test.** Pass-through keeps level. A direct low-pass
+  attenuates 8 kHz on the rendered output. Direct gain 0 silences it. A reverb
+  tail appears only when the reverb is routed, and a control with the route off
+  is exactly zero after the reverb has decayed. Every wet block carries the tag of
+  the block it belongs to. The end-to-end path (aligner, pump, loopback) gives
+  exact alignment over 200 blocks.
+- **Not verified.** Threaded coverage (wet vs. fallback ratio) depends on
+  scheduling, so the threaded test reports it and does not assert it.
+
 ## Threading
 
 Every call must come from one control thread. Nothing here may run in an audio
@@ -96,9 +138,10 @@ transport concern and is not checked by the host test.
 
 ## Not done (blocks on-device use)
 
-1. The FMOD-channel PCM transport into OpenAL sources, which is the reuse-audit
-   "FmodSourceTap / FmodChannelTap" path. Its ABI, block alignment, and
-   lifecycle are still unverified on 1.26.62.1.
+1. The FMOD DSP that feeds the transport core. The host transport is built, but
+   the FMOD DSP description layout, `read` callback semantics, and lifecycle are
+   still unverified on 1.26.62.1. A device pass-through probe must confirm them
+   first. Until then, no custom DSP is created or attached.
 2. Android NDK build of the `SPP_ENABLE_OPENAL_EFX` target. Not built in this
    sandbox.
 3. The real device send count (`ALC_MAX_AUXILIARY_SENDS`) on Android.

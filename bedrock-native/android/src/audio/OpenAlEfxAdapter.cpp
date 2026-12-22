@@ -10,6 +10,10 @@
 #define AL_ALEXT_PROTOTYPES
 #endif
 #include <AL/efx.h>
+#ifndef ALC_ALEXT_PROTOTYPES
+#define ALC_ALEXT_PROTOTYPES
+#endif
+#include <AL/alext.h>
 
 namespace spp_bedrock::audio {
 namespace {
@@ -146,6 +150,31 @@ bool OpenAlEfxAdapter::init(const char *deviceName) noexcept {
         return false;
     }
     mContext = alcCreateContext(mDevice, nullptr);
+    return finishInit();
+}
+
+bool OpenAlEfxAdapter::initLoopback(int sampleRate, ALCenum channels, ALCenum sampleType) noexcept {
+    if (mContext != nullptr) {
+        return true;
+    }
+    if (alcIsExtensionPresent(nullptr, "ALC_SOFT_loopback") != ALC_TRUE) {
+        return false;
+    }
+    mDevice = alcLoopbackOpenDeviceSOFT(nullptr);
+    if (mDevice == nullptr) {
+        return false;
+    }
+    const ALCint attribs[] = {
+        ALC_FORMAT_CHANNELS_SOFT, static_cast<ALCint>(channels),
+        ALC_FORMAT_TYPE_SOFT, static_cast<ALCint>(sampleType),
+        ALC_FREQUENCY, static_cast<ALCint>(sampleRate),
+        0,
+    };
+    mContext = alcCreateContext(mDevice, attribs);
+    return finishInit();
+}
+
+bool OpenAlEfxAdapter::finishInit() noexcept {
     if (mContext == nullptr || alcMakeContextCurrent(mContext) != ALC_TRUE) {
         shutdown();
         return false;
@@ -604,7 +633,7 @@ ExternalAudioBridgeV1 OpenAlEfxAdapter::bridge() noexcept {
     return table;
 }
 
-ALuint OpenAlEfxAdapter::sourceForTest(AudioSourceHandle handle) const noexcept {
+ALuint OpenAlEfxAdapter::sourceOf(AudioSourceHandle handle) const noexcept {
     const SourceRecord *record = find(handle);
     return record == nullptr ? 0 : record->source;
 }

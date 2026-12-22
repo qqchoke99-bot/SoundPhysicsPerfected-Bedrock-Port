@@ -64,7 +64,11 @@ if(SPP_ENABLE_OPENAL_EFX)
     )
     FetchContent_MakeAvailable(openal_soft)
 
-    add_library(spp_efx_adapter STATIC src/audio/OpenAlEfxAdapter.cpp)
+    add_library(spp_efx_adapter STATIC
+        src/audio/OpenAlEfxAdapter.cpp
+        src/audio/PcmBridge.cpp
+        src/audio/WetRenderer.cpp
+    )
     target_include_directories(spp_efx_adapter PRIVATE src)
     target_compile_options(spp_efx_adapter PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
     target_link_libraries(spp_efx_adapter PRIVATE OpenAL spp_core)

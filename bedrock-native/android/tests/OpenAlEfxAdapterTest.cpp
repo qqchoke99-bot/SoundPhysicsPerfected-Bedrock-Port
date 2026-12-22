@@ -92,7 +92,7 @@ int main() {
     check(adapter.isValid(src), "registered source is valid");
     check(adapter.registerSource(other), "register second source");
 
-    const ALuint srcAl = adapter.sourceForTest(src);
+    const ALuint srcAl = adapter.sourceOf(src);
     const ALuint reverbSlot = adapter.reverbSlotForTest();
     const ALuint echoSlot = adapter.echoSlotForTest();
 

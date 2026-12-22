@@ -22,13 +22,16 @@ endif()
 
 include(FetchContent)
 
-# Pinned preloader SDK. LeviLauncher 1.7.3 ships preloader-android 0.2.2
-# (see LiteLDev/LeviLauncher-Android v1.7.3 submodule pin), so the mod is
-# built against exactly that tag.
+# Pinned preloader SDK. Must be the exact commit LeviLauncher 1.7.3 ships
+# (its app/src/main/cpp/preloader submodule pin, cc08b40 = "0.2.3-15").
+# Do NOT use the 0.2.2 tag: its pl::modmenu::ModuleInfo lacks the onKeybind
+# member that the shipped preloader expects, so registerModule() read past our
+# struct and crashed (SIGSEGV in pl::modmenu::registerModule, tombstone of
+# 1.7.3). Mod Menu V2 schema is only present in this newer commit.
 FetchContent_Declare(
     preloader_android
     GIT_REPOSITORY https://github.com/LiteLDev/preloader-android.git
-    GIT_TAG 0.2.2
+    GIT_TAG cc08b40a31471d3e2dedb267f5f17b28da2b0604
 )
 FetchContent_MakeAvailable(preloader_android)
 

@@ -48,9 +48,14 @@ class FmodTap {
 
     [[nodiscard]] static std::uint64_t playSoundCalls() noexcept;
     [[nodiscard]] static std::uint64_t positionedSources() noexcept;
+    // Explicit 3D world channels seen (eligible for SPP).
+    [[nodiscard]] static std::uint64_t world3DCalls() noexcept;
+    // 2D, menu/UI, or unknown-mode channels seen (never processed).
+    [[nodiscard]] static std::uint64_t excludedCalls() noexcept;
 
   public:
     static void noteChannel(void *channel, const char *soundName) noexcept;
+    static void excludeChannel(void *channel) noexcept;
     static void notePosition(void *channel, float x, float y, float z, float vx, float vy, float vz,
                              bool hasVelocity) noexcept;
 

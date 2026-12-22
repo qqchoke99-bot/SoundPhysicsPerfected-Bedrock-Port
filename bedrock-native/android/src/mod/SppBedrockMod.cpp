@@ -191,6 +191,18 @@ void SppBedrockMod::watcherLoop() {
     Engine::setActive(mConfig.enabled);
     self.getLogger().info("Watcher: SPP active (frames={}, traces={})", Engine::frameCount(),
                           Engine::traceCount());
+
+    // Periodic status so a stalled frame hook or an empty FMOD tap is visible in
+    // logcat over time, not just at install.
+    for (int tick = 0; !mWatcherStop.load(std::memory_order_acquire); ++tick) {
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+        if (mWatcherStop.load(std::memory_order_acquire))
+            break;
+        self.getLogger().info(
+            "Status: frames={} traces={} playSoundCalls={} world3D={} excluded={} positioned={}",
+            Engine::frameCount(), Engine::traceCount(), FmodTap::playSoundCalls(), FmodTap::world3DCalls(),
+            FmodTap::excludedCalls(), FmodTap::positionedSources());
+    }
 }
 
 } // namespace spp_bedrock

@@ -29,6 +29,15 @@ jobs:
             -o /tmp/spp_core_tests
           /tmp/spp_core_tests
 
+      - name: Build and run FMOD source classifier tests
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror \
+            -I bedrock-native/android/src \
+            bedrock-native/android/tests/SourceClassifyTest.cpp \
+            -o /tmp/source_classify_tests
+          /tmp/source_classify_tests
+
   android-build:
     runs-on: ubuntu-latest
     permissions:

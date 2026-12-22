@@ -5,12 +5,16 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <dlfcn.h>
 #include <link.h>
 
 #include <pl/memory/Hook.hpp>
+
+#include "runtime/SourceClassify.hpp"
 
 namespace spp_bedrock {
 namespace {
@@ -45,15 +49,19 @@ constexpr char kGetModeName[] = "_ZN4FMOD14ChannelControl7getModeEPj";
 constexpr char kGetNameName[] = "_ZN4FMOD5Sound7getNameEPci";
 constexpr char kIsPlayingName[] = "_ZN4FMOD14ChannelControl9isPlayingEPb";
 
-constexpr unsigned int kFmodMode2D = 0x00000001;
-constexpr unsigned int kFmodMode3D = 0x00000002;
 constexpr std::size_t kMaxChannels = 128;
 
 std::mutex g_mutex;
 std::unordered_map<void *, FmodChannelInfo> g_channels;
+// Channel handles that were classified as 2D/UI/unknown. FMOD reuses channel
+// handles, so a handle that once held a 3D world sound must not keep its
+// SPP registration when a UI sound takes it over.
+std::unordered_set<void *> g_excluded;
 std::atomic<bool> g_installed{false};
 std::atomic<std::uint64_t> g_playCalls{0};
 std::atomic<std::uint64_t> g_positioned{0};
+std::atomic<std::uint64_t> g_world3D{0};
+std::atomic<std::uint64_t> g_excludedCalls{0};
 
 void *g_library = nullptr;
 void *g_playTarget = nullptr;
@@ -107,26 +115,36 @@ Result playSoundDetour(void *system, void *sound, void *group, bool paused, void
         return 1;
     }
     const Result result = original(system, sound, group, paused, channelOut);
-    if (result == 0 && channelOut != nullptr && *channelOut != nullptr) {
-        g_playCalls.fetch_add(1, std::memory_order_relaxed);
-        char name[96] = {};
-        const auto getName = g_getName.load(std::memory_order_acquire);
-        if (getName != nullptr && sound != nullptr &&
-            getName(sound, name, static_cast<int>(sizeof(name))) == 0) {
-            name[sizeof(name) - 1] = '\0';
-        }
-        // Only explicit 3D world channels are processed. When the mode query
-        // is unavailable we still register the channel but it is only acted
-        // on once it receives 3D attributes (2D/UI sounds never do).
-        bool is3D = true;
-        const auto getMode = g_getMode.load(std::memory_order_acquire);
-        if (getMode != nullptr) {
-            unsigned int mode = 0;
-            if (getMode(*channelOut, &mode) == 0)
-                is3D = (mode & kFmodMode3D) != 0 && (mode & kFmodMode2D) == 0;
-        }
-        if (is3D)
-            FmodTap::noteChannel(*channelOut, name);
+    if (result != 0 || channelOut == nullptr || *channelOut == nullptr)
+        return result;
+
+    g_playCalls.fetch_add(1, std::memory_order_relaxed);
+    void *const channel = *channelOut;
+
+    char name[96] = {};
+    bool nameKnown = false;
+    const auto getName = g_getName.load(std::memory_order_acquire);
+    if (getName != nullptr && sound != nullptr &&
+        getName(sound, name, static_cast<int>(sizeof(name))) == 0) {
+        name[sizeof(name) - 1] = '\0';
+        nameKnown = true;
+    }
+
+    unsigned int mode = 0;
+    bool modeKnown = false;
+    const auto getMode = g_getMode.load(std::memory_order_acquire);
+    if (getMode != nullptr && getMode(channel, &mode) == 0)
+        modeKnown = true;
+
+    const auto kind = classify::classify(modeKnown, mode, nameKnown, nameKnown ? std::string_view(name) : std::string_view{});
+    if (kind == classify::Kind::World3D) {
+        g_world3D.fetch_add(1, std::memory_order_relaxed);
+        FmodTap::noteChannel(channel, name);
+    } else {
+        // 2D, menu/UI, or unknown: never processed. Drop any stale registration
+        // for a reused handle.
+        g_excludedCalls.fetch_add(1, std::memory_order_relaxed);
+        FmodTap::excludeChannel(channel);
     }
     return result;
 }
@@ -193,6 +211,8 @@ bool FmodTap::install() {
     g_isPlaying.store(reinterpret_cast<IsPlayingFn>(dlsym(g_library, kIsPlayingName)),
                       std::memory_order_release);
 
+    if (g_getMode.load(std::memory_order_acquire) == nullptr)
+        return false; // without the mode query we cannot tell 3D world sounds from UI
     g_playTarget = play;
     g_sourceTarget = source;
     g_listenerTarget = listener;
@@ -223,6 +243,7 @@ void FmodTap::uninstall() noexcept {
     if (g_playTarget != nullptr)
         pl::memory::unhook(g_playTarget, reinterpret_cast<void *>(&playSoundDetour));
     g_channels.clear();
+    g_excluded.clear();
     // The library handle is intentionally kept: detours lived in it and the
     // game keeps it mapped for the process lifetime.
 }
@@ -233,6 +254,7 @@ void FmodTap::noteChannel(void *channel, const char *soundName) noexcept {
     if (channel == nullptr)
         return;
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_excluded.erase(channel);
     if (g_channels.size() >= kMaxChannels && g_channels.find(channel) == g_channels.end())
         return;
     FmodChannelInfo info;
@@ -242,11 +264,23 @@ void FmodTap::noteChannel(void *channel, const char *soundName) noexcept {
     g_channels[channel] = std::move(info);
 }
 
+void FmodTap::excludeChannel(void *channel) noexcept {
+    if (channel == nullptr)
+        return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_channels.erase(channel);
+    if (g_excluded.size() >= kMaxChannels)
+        g_excluded.clear();
+    g_excluded.insert(channel);
+}
+
 void FmodTap::notePosition(void *channel, float x, float y, float z, float vx, float vy, float vz,
                            bool hasVelocity) noexcept {
     if (channel == nullptr)
         return;
     std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_excluded.find(channel) != g_excluded.end())
+        return; // 2D/UI channel: positions never make it eligible
     auto it = g_channels.find(channel);
     if (it == g_channels.end()) {
         if (g_channels.size() >= kMaxChannels)
@@ -361,5 +395,9 @@ std::uint64_t FmodTap::playSoundCalls() noexcept { return g_playCalls.load(std::
 std::uint64_t FmodTap::positionedSources() noexcept {
     return g_positioned.load(std::memory_order_relaxed);
 }
+
+std::uint64_t FmodTap::world3DCalls() noexcept { return g_world3D.load(std::memory_order_relaxed); }
+
+std::uint64_t FmodTap::excludedCalls() noexcept { return g_excludedCalls.load(std::memory_order_relaxed); }
 
 } // namespace spp_bedrock

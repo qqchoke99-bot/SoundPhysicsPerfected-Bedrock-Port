@@ -1,5 +1,7 @@
 #include "audio/PcmBridge.hpp"
 
+#include <algorithm>
+
 #include <cstring>
 
 namespace spp_bedrock::audio {
@@ -38,6 +40,13 @@ BlockAligner::BlockAligner(std::size_t blockFrames)
     : mBlockFrames(blockFrames),
       mDryHistory(kHistory * blockFrames, 0.0f),
       mPendingWet(blockFrames, 0.0f) {}
+
+void BlockAligner::reset() noexcept {
+    std::fill(mDryHistory.begin(), mDryHistory.end(), 0.0f);
+    std::fill(mPendingWet.begin(), mPendingWet.end(), 0.0f);
+    mHavePending = false;
+    mPendingSequence = 0;
+}
 
 void BlockAligner::process(std::uint64_t sequence, const float *dryIn, SpscBlockRing &dryToWorker,
                            SpscBlockRing &wetFromWorker, float *out) noexcept {

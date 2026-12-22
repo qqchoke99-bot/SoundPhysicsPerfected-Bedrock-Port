@@ -63,6 +63,11 @@ class WetRenderer {
     std::size_t pump(spp::runtime::AudioSourceHandle handle, SpscBlockRing &dryIn,
                      SpscBlockRing &wetOut) noexcept;
 
+    // Pauses one source. A paused source keeps its queued lead block and is not
+    // mixed into the loopback output. The worker pauses each rendered source
+    // before the next one plays, so only one source is audible per render.
+    void pauseSource(spp::runtime::AudioSourceHandle handle) noexcept;
+
     // Empties the source's queue and stops it. The next call primes again.
     void resetSource(spp::runtime::AudioSourceHandle handle) noexcept;
 

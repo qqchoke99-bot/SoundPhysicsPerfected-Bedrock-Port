@@ -106,6 +106,31 @@ jobs:
             -o /tmp/channel_dsp_pool_tests
           /tmp/channel_dsp_pool_tests
 
+      - name: Build and run per-channel bridge and wet worker tests (OpenAL Soft, null backend)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y
+          sudo apt-get install -y libopenal-dev
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/audio/ChannelBridge.cpp \
+            bedrock-native/android/src/audio/PcmBridge.cpp \
+            bedrock-native/android/tests/ChannelBridgeTest.cpp \
+            -o /tmp/channel_bridge_tests
+          /tmp/channel_bridge_tests
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/spp-core/include \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/audio/ChannelBridge.cpp \
+            bedrock-native/android/src/audio/ChannelWetWorker.cpp \
+            bedrock-native/android/src/audio/OpenAlEfxAdapter.cpp \
+            bedrock-native/android/src/audio/WetRenderer.cpp \
+            bedrock-native/android/src/audio/PcmBridge.cpp \
+            bedrock-native/spp-core/src/runtime/ExternalAudioBridge.cpp \
+            bedrock-native/android/tests/ChannelWetWorkerTest.cpp \
+            -lopenal -o /tmp/channel_wet_worker_tests
+          ALSOFT_DRIVERS=null /tmp/channel_wet_worker_tests
+
       - name: Build and run FMOD DSP probe tests (host, fake FMOD)
         run: |
           set -euo pipefail

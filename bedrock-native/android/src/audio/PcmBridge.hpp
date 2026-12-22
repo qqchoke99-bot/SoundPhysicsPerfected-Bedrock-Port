@@ -75,6 +75,10 @@ class BlockAligner {
 
     [[nodiscard]] const Counters &counters() const noexcept { return mCounters; }
 
+    // Clears the dry history and any held wet block. Call only when no process()
+    // is running (the owner holds the FMOD DSP graph lock). Counters are kept.
+    void reset() noexcept;
+
   private:
     static constexpr std::size_t kHistory = kLag + 1;
 

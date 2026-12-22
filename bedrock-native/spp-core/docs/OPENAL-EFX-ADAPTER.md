@@ -195,14 +195,33 @@ is not replaced.
 - Off until `setChannelTapEnabled(true)`. The mod turns it on in `enable()` in the
   EFX variant. `shutdown()` turns it off. Channels already attached keep their
   pass-through DSP until they finish. The DSP only copies audio, so this is harmless.
-- No wet path yet. The per-slot reverb tail and the multi-source OpenAL renderer
-  come next, after this pass-through is confirmed on device.
+- Not wired into the wet path yet. The worker and bridge below are host-tested
+  only. `FmodTap` does not feed them.
 - Device evidence to collect: the `FMOD channel DSP:` status line. `creates=32`,
   `attached` rising with 3D sounds, `unrouted=0` (this checks plugindata offset 8),
   `removeFail` near zero, and `reads`/`nonSilent` rising.
 - Host tests: `tests/ChannelDspPoolTest.cpp` (pool logic) and the channel section of
   `tests/FmodDspProbeLifecycleTest.cpp` (routing, reuse, failed add, exhaustion,
   shutdown), run against the fake. The fake checks call order, not the ABI.
+
+## Per-channel wet path, host side (not wired, not device-run)
+
+- `src/audio/ChannelBridge.{hpp,cpp}`: one `BlockAligner` (lag 2), a dry ring and a
+  wet ring per slot. Stereo 3D voices are downmixed to mono and written to every
+  output channel. Counters: `blocks`, `aligned`, `startupSilence`, `passThrough`,
+  `shapeMismatch`.
+- `src/audio/ChannelWetWorker.{hpp,cpp}`: one thread renders the slots in turn
+  through `WetRenderer`. Each tick pauses the previous source before it pumps the
+  next, so one source is mixed at a time. `configure()` runs a function on the
+  adapter under the worker lock, for effect and send setup.
+- Measured OpenAL Soft behaviour. Pausing a voice fades it over about 96 samples
+  (2 ms at 48 kHz). The fade lands at the start of the next source's block in the
+  same tick. It was reproduced with plain OpenAL (`alSourcePause`, then a loopback
+  render) and does not come from the reverb or echo slot. It is wet-only and
+  bounded. `ChannelWetWorkerTest` requires the quiet slot to be silent after 128
+  samples and its head to stay below the dry level.
+- Limit: this is one active source per tick. The per-tick budget is not measured
+  for many concurrent 3D sources.
 
 ## Not done (blocks on-device use)
 

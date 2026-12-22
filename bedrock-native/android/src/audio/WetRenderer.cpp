@@ -114,6 +114,14 @@ void WetRenderer::unqueueAll(ALuint source) noexcept {
     alGetError(); // clear flags from the cleanup itself
 }
 
+void WetRenderer::pauseSource(spp::runtime::AudioSourceHandle handle) noexcept {
+    const ALuint source = mAdapter.sourceOf(handle);
+    if (source != 0) {
+        alSourcePause(source);
+        alGetError(); // pausing a stopped source is harmless; clear any flag
+    }
+}
+
 void WetRenderer::resetSource(spp::runtime::AudioSourceHandle handle) noexcept {
     const auto it = mSources.find(handle);
     if (it == mSources.end()) {

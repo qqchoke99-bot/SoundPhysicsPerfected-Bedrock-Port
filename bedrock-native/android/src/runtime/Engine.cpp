@@ -2,17 +2,21 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 #include <dlfcn.h>
+#include <link.h>
+#include <sys/types.h>
 
 #include <pl/Logger.hpp>
 #include <pl/memory/Hook.hpp>
 #include <pl/memory/Signature.hpp>
-#include <pl/memory/Vtable.hpp>
 
 #include "runtime/BedrockWorld.h"
+#include "runtime/LiveRtti.hpp"
 #include "runtime/FmodTap.h"
 #include "spp/acoustics/Doppler.hpp"
 #include "spp/acoustics/ListenerRayTracer.hpp"
@@ -24,15 +28,23 @@ namespace {
 
 using spp::math::Vec3;
 
-// ClientInstance::update(bool, bool) — 72-byte head, byte-identical on
-// 1.26.60 and 1.26.62 (see research/BEDROCK_26_62_RE.md).
+// ClientInstance::update(bool, bool) — 1.26.62.1 (libminecraftpe.so, build id
+// c60fa329...). The 72-byte head matches only while the prologue is unpatched;
+// other preload mods rewrite that page at runtime (rwx), so the tail from +0x10
+// is also checked. The tail is unique in the pristine binary (verified offline).
 constexpr char kUpdateSignature[] =
     "E8 0F 19 FC FD 7B 01 A9 FC 6F 02 A9 FA 67 03 A9 F8 5F 04 A9 F6 57 05 A9 "
     "F4 4F 06 A9 FD 43 00 91 FF 03 13 D1 59 D0 3B D5 DA 1B 98 52 F5 03 02 2A "
     "28 17 40 F9 F4 03 01 2A F3 03 00 AA BA D5 BB 72 A8 03 1E F8 08 00 40 F9";
+constexpr char kUpdateSignatureTail[] =
+    "F8 5F 04 A9 F6 57 05 A9 F4 4F 06 A9 FD 43 00 91 FF 03 13 D1 59 D0 3B D5 "
+    "DA 1B 98 52 F5 03 02 2A 28 17 40 F9 F4 03 01 2A F3 03 00 AA BA D5 BB 72 "
+    "A8 03 1E F8 08 00 40 F9";
+constexpr std::uintptr_t kUpdateSignatureTailOffset = 0x10;
 
 constexpr std::size_t kClientUpdateSlot = 24;
-constexpr const char *kClientTypeInfo = "_ZTS14ClientInstance";
+// Itanium source name of the class; the RTTI walk looks for "_ZTS" + this.
+constexpr std::string_view kClientClassName = "14ClientInstance";
 constexpr const char *kGameLibrary = "libminecraftpe.so";
 constexpr std::uint64_t kTraceEveryFrames = 3;
 
@@ -81,15 +93,74 @@ std::uint64_t updateDetour(void *self, std::uint64_t a, std::uint64_t b, std::ui
 
 } // namespace
 
+namespace {
+
+struct GameModule {
+    std::uintptr_t base = 0;
+    std::string path;
+};
+
+int findGameModule(dl_phdr_info *info, std::size_t, void *data) {
+    auto *out = static_cast<GameModule *>(data);
+    if (info->dlpi_name == nullptr)
+        return 0;
+    const std::string_view path(info->dlpi_name);
+    constexpr std::string_view kSuffix = "libminecraftpe.so";
+    if (path.size() < kSuffix.size() || path.substr(path.size() - kSuffix.size()) != kSuffix)
+        return 0;
+    out->base = static_cast<std::uintptr_t>(info->dlpi_addr); // load bias == VA 0 of the image
+    out->path.assign(path);
+    return 1; // stop iterating
+}
+
+struct FileReader {
+    std::FILE *file;
+};
+
+bool readFileAt(void *ctx, std::uint64_t off, void *dst, std::size_t n) {
+    auto *reader = static_cast<FileReader *>(ctx);
+    if (fseeko(reader->file, static_cast<off_t>(off), SEEK_SET) != 0)
+        return false;
+    return std::fread(dst, 1, n, reader->file) == n;
+}
+
+} // namespace
+
 bool Engine::install() {
     if (g_installed.load(std::memory_order_acquire))
         return true;
 
+    GameModule module;
+    if (dl_iterate_phdr(findGameModule, &module) == 0 || module.base == 0) {
+        logger().error("SPP: {} is not loaded; mod inactive", kGameLibrary);
+        return false;
+    }
+
+    // Section addresses come from the on-disk ELF; the walk itself runs on the
+    // live, relocated image. (The preloader's vtable helper reads the raw file
+    // image, where the RTTI pointers are still unrelocated, and finds nothing.)
+    live::SectionTable sections{};
+    if (std::FILE *file = std::fopen(module.path.c_str(), "rb")) {
+        FileReader reader{file};
+        const bool ok = live::readSectionTable(readFileAt, &reader, sections);
+        std::fclose(file);
+        if (!ok) {
+            logger().error("SPP: could not read ELF sections of {}; mod inactive", module.path);
+            return false;
+        }
+    } else {
+        logger().error("SPP: could not open {}; mod inactive", module.path);
+        return false;
+    }
+
     const auto vtableTarget =
-        pl::memory::resolveVtableFunction(kClientTypeInfo, kClientUpdateSlot, kGameLibrary);
-    const auto signatureTarget = pl::memory::resolveSignature(kUpdateSignature, kGameLibrary);
-    logger().info("ClientInstance::update resolve: vtable=0x{:x} signature=0x{:x}", vtableTarget,
-                  signatureTarget);
+        static_cast<std::uintptr_t>(live::resolvePrimaryVtableSlot(module.base, sections, kClientClassName, kClientUpdateSlot));
+    const auto headTarget = pl::memory::resolveSignature(kUpdateSignature, kGameLibrary);
+    const auto tailHit = pl::memory::resolveSignature(kUpdateSignatureTail, kGameLibrary);
+    const std::uintptr_t tailTarget = tailHit != 0 ? tailHit - kUpdateSignatureTailOffset : 0;
+    const std::uintptr_t signatureTarget = headTarget != 0 ? headTarget : tailTarget;
+    logger().info("ClientInstance::update resolve: vtable=0x{:x} signature=0x{:x} (head=0x{:x} tail=0x{:x})",
+                  vtableTarget, signatureTarget, headTarget, tailTarget);
 
     if (vtableTarget == 0) {
         logger().error("SPP: ClientInstance vtable slot {} did not resolve; mod inactive", kClientUpdateSlot);
@@ -100,14 +171,17 @@ bool Engine::install() {
                        signatureTarget, vtableTarget);
         return false;
     }
-
-    Dl_info info{};
-    if (dladdr(reinterpret_cast<void *>(vtableTarget), &info) == 0 || info.dli_fbase == nullptr) {
-        logger().error("SPP: update target is not inside a mapped library; refusing to hook");
+    if (headTarget != 0 && tailTarget != 0 && headTarget != tailTarget) {
+        logger().error("SPP: update signature head and tail disagree; refusing to hook");
         return false;
     }
-    const auto rva = vtableTarget - reinterpret_cast<std::uintptr_t>(info.dli_fbase);
-    const std::string version = versionFromPath(info.dli_fname);
+
+    if (vtableTarget < module.base) {
+        logger().error("SPP: update target is outside the game library; refusing to hook");
+        return false;
+    }
+    const auto rva = vtableTarget - module.base;
+    const std::string version = versionFromPath(module.path.c_str());
     logger().info("SPP: update target RVA=0x{:x} version={}", rva,
                   version.empty() ? std::string("<unknown>") : version);
 

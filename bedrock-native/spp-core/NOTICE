@@ -1,0 +1,6 @@
+Sound Physics Perfected Bedrock Native is an independent native port based on the supplied Sound Physics Perfected source (SPP 1.18.0).
+
+SPP source copyright: Copyright (c) 2025 RedLifeDev.
+SPP source license: MIT. See licenses/SPP-MIT-LICENSE.txt.
+
+Sound Physics Zero Remastered (SPZR) was consulted only as a separate tooling/reference source for LeviLauncher, Bedrock runtime and packaging research. No SPZR source implementation is vendored in this project.

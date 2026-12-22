@@ -57,6 +57,10 @@ if(SPP_ENABLE_OPENAL_EFX)
     set(ALSOFT_TESTS OFF CACHE BOOL "" FORCE)
     set(ALSOFT_INSTALL OFF CACHE BOOL "" FORCE)
     set(LIBTYPE SHARED CACHE STRING "" FORCE)
+    # OpenAL Soft builds C++20 modules when the compiler supports them. On the NDK,
+    # Ninja's module scanner then reads the host's libstdc++ headers and fails
+    # ('stdbit.h' not found). The adapter needs no modules, so turn them off.
+    set(ALSOFT_ENABLE_MODULES OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(
         openal_soft
         GIT_REPOSITORY https://github.com/kcat/openal-soft.git

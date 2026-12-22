@@ -136,9 +136,9 @@ bool Engine::install() {
         return false;
     }
 
-    // Section addresses come from the on-disk ELF; the walk itself runs on the
-    // live, relocated image. (The preloader's vtable helper reads the raw file
-    // image, where the RTTI pointers are still unrelocated, and finds nothing.)
+    // Section addresses come from the on-disk ELF section table; the walk runs
+    // on the live, relocated image at the load base. This avoids the preloader's
+    // GlossGetLibSection path, whose behavior on device is unverified.
     live::SectionTable sections{};
     if (std::FILE *file = std::fopen(module.path.c_str(), "rb")) {
         FileReader reader{file};

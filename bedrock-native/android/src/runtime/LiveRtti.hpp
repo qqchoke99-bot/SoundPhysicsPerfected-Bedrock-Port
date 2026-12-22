@@ -1,15 +1,14 @@
 #pragma once
 
 // Live-memory RTTI walk used to find a virtual function in a loaded Bedrock
-// library. Why this exists:
-//
-// The preloader's vtable resolver reads `.rodata` / `.data.rel.ro` through a
-// section helper that yields the on-disk file image. On Android those
-// `.data.rel.ro` pointers (typeinfo name, typeinfo, vtable slots) only exist
-// after the dynamic linker applies R_AARCH64_RELATIVE relocations, so the walk
-// finds nothing and returns 0. Here we read the section *addresses and sizes*
-// from the ELF section table on disk, then perform the same walk against the
-// live, relocated image at `base + sh_addr`.
+// library. The preloader's vtable helper (pl/memory/Vtable.cpp) gets section
+// addresses from GlossGetLibSection, whose implementation is not in the pinned
+// source tree. Offline, a walk over an unrelocated image finds nothing (the
+// .data.rel.ro pointers are only filled in by R_AARCH64_RELATIVE relocations),
+// which matches the device's vtable=0x0. Whether the device failure comes from
+// this path is NOT confirmed. This helper takes section addresses from the ELF
+// section table read from disk, then walks the relocated image at the module's
+// load base from dl_iterate_phdr, so it does not depend on Gloss.
 //
 // Everything here is fail-closed: any short read or missing structure returns 0.
 

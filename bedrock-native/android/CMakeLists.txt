@@ -61,6 +61,10 @@ if(SPP_ENABLE_OPENAL_EFX)
     # Ninja's module scanner then reads the host's libstdc++ headers and fails
     # ('stdbit.h' not found). The adapter needs no modules, so turn them off.
     set(ALSOFT_ENABLE_MODULES OFF CACHE BOOL "" FORCE)
+    # CMake's own "import std" support also adds a std module synth target, which
+    # hits the same host-header scan. Disable it and the source scanner as well.
+    set(CMAKE_CXX_MODULE_STD OFF)
+    set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
     FetchContent_Declare(
         openal_soft
         GIT_REPOSITORY https://github.com/kcat/openal-soft.git

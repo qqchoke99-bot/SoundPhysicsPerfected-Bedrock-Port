@@ -103,7 +103,8 @@ add_custom_target(levi_package
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${MOD_LIBRARY_NAME}>" "${LEVI_PACKAGE_MOD_DIR}/lib${MOD_LIBRARY_NAME}.so"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" "${LEVI_PACKAGE_MOD_DIR}/manifest.json"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/config" "${LEVI_PACKAGE_MOD_DIR}/config"
-    COMMAND "${CMAKE_COMMAND}" -E chdir "${LEVI_PACKAGE_ROOT}" "${CMAKE_COMMAND}" -E tar "cf" "${LEVI_PACKAGE_FILE}" --format=zip "${MOD_ID}"
+    COMMAND "${CMAKE_COMMAND}" -DLEVI_OUT="${LEVI_PACKAGE_FILE}" -DLEVI_MOD_DIR="${LEVI_PACKAGE_MOD_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/package_levi.cmake"
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
     DEPENDS ${MOD_LIBRARY_NAME}
     COMMENT "Packaging ${MOD_ID} for LeviLauncher"

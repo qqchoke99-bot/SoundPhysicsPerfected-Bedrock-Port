@@ -26,9 +26,9 @@ cmake -S "${ROOT}" -B "${BUILD_DIR}" -G Ninja \
     -DANDROID_ABI="${ABI}" \
     -DANDROID_PLATFORM="${ANDROID_PLATFORM}" \
     -DANDROID_STL=c++_shared \
-    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_BUILD_TYPE=Release 2>&1 | tee "${BUILD_DIR}/configure.log"
 
-cmake --build "${BUILD_DIR}" --target levi_package --parallel
+cmake --build "${BUILD_DIR}" --target levi_package --parallel 2>&1 | tee "${BUILD_DIR}/build.log"
 
 echo "Built: ${BUILD_DIR}/spp_bedrock-0.1.0-${ABI}.levipack"
 echo "Import it into LeviLauncher's mod manager, then launch Minecraft 1.26.62.1 through LeviLauncher."

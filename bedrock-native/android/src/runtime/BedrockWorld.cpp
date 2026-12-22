@@ -1,4 +1,5 @@
 #include "runtime/BedrockWorld.h"
+#include "runtime/PointerTag.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -37,11 +38,11 @@ template <class Fn> Fn vtableFn(const void *object, std::size_t slot) {
     if (object == nullptr || !isReadable(object, sizeof(void *)))
         return nullptr;
     void *vtable = nullptr;
-    std::memcpy(&vtable, object, sizeof(vtable));
+    std::memcpy(&vtable, tag::untagPointer(object), sizeof(vtable));
     if (vtable == nullptr || !isReadable(vtable, (slot + 1) * sizeof(void *)))
         return nullptr;
     void *fn = nullptr;
-    std::memcpy(&fn, static_cast<const std::byte *>(vtable) + slot * sizeof(void *), sizeof(fn));
+    std::memcpy(&fn, static_cast<const std::byte *>(tag::untagPointer(vtable)) + slot * sizeof(void *), sizeof(fn));
     return reinterpret_cast<Fn>(fn);
 }
 
@@ -65,7 +66,7 @@ bool rangesContain(const std::vector<std::pair<std::uintptr_t, std::uintptr_t>> 
 bool isReadable(const void *ptr, std::size_t len) {
     if (ptr == nullptr || len == 0)
         return false;
-    const auto begin = reinterpret_cast<std::uintptr_t>(ptr);
+    const auto begin = tag::untagAddress(reinterpret_cast<std::uintptr_t>(ptr));
     const auto end = begin + len;
     if (end < begin)
         return false;
@@ -127,11 +128,11 @@ std::optional<Vec3> BedrockWorld::actorEyePosition(void *actor) {
         return std::nullopt;
     void *component = nullptr;
     std::memcpy(&component,
-                static_cast<const std::byte *>(actor) + kActorStateVectorOffset, sizeof(component));
+                static_cast<const std::byte *>(tag::untagPointer(actor)) + kActorStateVectorOffset, sizeof(component));
     if (component == nullptr || !isReadable(component, sizeof(Vec3)))
         return std::nullopt;
     Vec3 position{};
-    std::memcpy(&position, component, sizeof(position));
+    std::memcpy(&position, tag::untagPointer(component), sizeof(position));
     if (!finiteWorld(position))
         return std::nullopt;
     return position;

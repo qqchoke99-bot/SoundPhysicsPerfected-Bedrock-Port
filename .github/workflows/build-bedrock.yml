@@ -92,7 +92,7 @@ jobs:
             tail -n 250 build.log 2>/dev/null || true
           } > /tmp/err.txt
           gh api -X POST "repos/${{ github.repository }}/commits/${GITHUB_SHA}/comments" \
-            -f body=@/tmp/err.txt
+            -f body="$(cat /tmp/err.txt)"
 
       - name: Upload .levipack artifact
         uses: actions/upload-artifact@v4

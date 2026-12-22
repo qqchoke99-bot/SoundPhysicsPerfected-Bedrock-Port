@@ -79,6 +79,7 @@ bool SppBedrockMod::enable() {
     getSelf().getLogger().debug("Enabling...");
 #ifdef SPP_FMOD_DSP_PROBE
     spp_bedrock::fmod_dsp_probe::resume();
+    spp_bedrock::fmod_dsp_probe::setChannelTapEnabled(true);
 #endif
     startWatcher();
     return true;
@@ -256,6 +257,7 @@ void SppBedrockMod::watcherLoop() {
             Engine::stageCount(Stage::PlayerUnreadable), Engine::lastTraceMicros(), Engine::maxTraceMicros());
 #ifdef SPP_FMOD_DSP_PROBE
         self.getLogger().info("{}", spp_bedrock::fmod_dsp_probe::statusLine());
+        self.getLogger().info("{}", spp_bedrock::fmod_dsp_probe::channelStatusLine());
 #endif
     }
 }

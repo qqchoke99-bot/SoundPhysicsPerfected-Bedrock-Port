@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -86,12 +87,56 @@ void resume() noexcept;
 [[nodiscard]] Stats snapshot();
 [[nodiscard]] std::string statusLine();
 
+// ---- Per-channel DSPs (explicit 3D world channels only) ----
+//
+// A fixed pool of pass-through DSPs (kChannelSlots). attachChannel() adds one
+// to a 3D channel with ChannelControl::addDSP(-1, dsp); detachChannel() removes
+// it and returns the slot. Each DSP finds its slot through FMOD_DSP_STATE
+// plugindata (offset 8), which the create callback sets. If that routing ever
+// fails, the read counts it as unrouted and still copies audio unchanged.
+//
+// Pass-through only for now. The per-slot wet path comes after this is verified
+// on device. Off until setChannelTapEnabled(true); shutdown() turns it off.
+inline constexpr std::size_t kChannelSlots = 32;
+
+struct ChannelStats {
+    bool enabled = false;
+    bool poolReady = false;
+    bool poolFailed = false;
+    std::uint32_t inUse = 0;
+    std::uint64_t attached = 0;
+    std::uint64_t alreadyBound = 0;
+    std::uint64_t attachFailed = 0;
+    std::uint64_t noSlot = 0;
+    std::uint64_t detached = 0;
+    std::uint64_t removeFailed = 0;
+    std::uint64_t createCallbacks = 0;
+    std::uint64_t reads = 0;
+    std::uint64_t nonSilentReads = 0;
+    std::uint64_t unroutedReads = 0;
+    std::uint64_t badReads = 0;
+    float peak = 0.0f;
+};
+
+void setChannelTapEnabled(bool enabled) noexcept;
+// Returns the slot index, or -1 when not attached.
+int attachChannel(void *fmodChannel) noexcept;
+// `alive` is false when the channel has finished. Removal is still attempted,
+// and any failure is counted.
+void detachChannel(void *fmodChannel, bool alive) noexcept;
+[[nodiscard]] ChannelStats channelSnapshot();
+[[nodiscard]] std::string channelStatusLine();
+
 namespace detail {
 // Exposed for the host tests. The FMOD mixer calls this through the DSP description.
 // With no processor installed it copies input to output unchanged.
 int mixerRead(void *state, float *inBuffer, float *outBuffer, unsigned int length, int inChannels,
               int *outChannels) noexcept;
 void resetCountersForTest() noexcept;
+// Per-channel read callback. Routes by FMOD_DSP_STATE plugindata to a slot.
+int channelRead(void *state, float *inBuffer, float *outBuffer, unsigned int length, int inChannels,
+                int *outChannels) noexcept;
+void resetChannelCountersForTest() noexcept;
 } // namespace detail
 
 } // namespace spp_bedrock::fmod_dsp_probe

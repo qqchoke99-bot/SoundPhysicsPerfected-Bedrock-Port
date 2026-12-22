@@ -38,6 +38,11 @@ struct FakeControls {
     int (*releaseCallbacks)();
     void *(*systemHandle)();
     int (*mix)(float *, float *, unsigned int, int);
+    void (*setFailChannelAdd)(int);
+    int (*channelChainCount)();
+    int (*channelAdds)();
+    int (*channelRemoves)();
+    int (*mixChannel)(void *, float *, float *, unsigned int, int);
 };
 
 static FakeControls loadFake(void *lib) {
@@ -50,6 +55,12 @@ static FakeControls loadFake(void *lib) {
     f.releaseCallbacks = reinterpret_cast<int (*)()>(dlsym(lib, "FAKE_ReleaseCallbacks"));
     f.systemHandle = reinterpret_cast<void *(*)()>(dlsym(lib, "FAKE_SystemHandle"));
     f.mix = reinterpret_cast<int (*)(float *, float *, unsigned int, int)>(dlsym(lib, "FAKE_Mix"));
+    f.setFailChannelAdd = reinterpret_cast<void (*)(int)>(dlsym(lib, "FAKE_SetFailChannelAdd"));
+    f.channelChainCount = reinterpret_cast<int (*)()>(dlsym(lib, "FAKE_ChannelChainCount"));
+    f.channelAdds = reinterpret_cast<int (*)()>(dlsym(lib, "FAKE_ChannelAdds"));
+    f.channelRemoves = reinterpret_cast<int (*)()>(dlsym(lib, "FAKE_ChannelRemoves"));
+    f.mixChannel = reinterpret_cast<int (*)(void *, float *, float *, unsigned int, int)>(
+        dlsym(lib, "FAKE_MixChannel"));
     return f;
 }
 
@@ -120,10 +131,79 @@ int main(int argc, char **argv) {
     CHECK(!fp::tick());
     fake.setFailCreate(0);
 
+    // 6. Per-channel DSPs. Off by default; on, each channel gets one pooled DSP.
+    fp::shutdown(); // leaves the master chain empty and the channel tap off
+    CHECK(fake.chainCount() == 0);
+    CHECK(fp::attachChannel(reinterpret_cast<void *>(0x1000)) == -1); // disabled
+    CHECK(fp::channelSnapshot().attached == 0);
+
+    // Channel attach needs only the FMOD system and the channel API, not the master chain.
+    fp::setChannelTapEnabled(true);
+
+    void *const ch1 = reinterpret_cast<void *>(0x1000);
+    void *const ch2 = reinterpret_cast<void *>(0x1010);
+    const int slot1 = fp::attachChannel(ch1);
+    CHECK(slot1 >= 0);
+    fp::ChannelStats cs = fp::channelSnapshot();
+    CHECK(cs.poolReady && !cs.poolFailed);
+    CHECK(cs.createCallbacks == fp::kChannelSlots); // every pooled DSP was created once
+    CHECK(cs.inUse == 1 && cs.attached == 1);
+    CHECK(fake.channelChainCount() == 1 && fake.channelAdds() == 1);
+
+    // Same channel again: same slot, no second DSP on the channel.
+    CHECK(fp::attachChannel(ch1) == slot1);
+    CHECK(fake.channelChainCount() == 1);
+    CHECK(fp::channelSnapshot().alreadyBound == 1);
+
+    const int slot2 = fp::attachChannel(ch2);
+    CHECK(slot2 >= 0 && slot2 != slot1);
+
+    // Routing: the DSP finds its slot through plugindata, and audio passes through.
+    std::vector<float> chIn(frames * 2), chOut(frames * 2, 0.0f);
+    for (std::size_t i = 0; i < chIn.size(); ++i)
+        chIn[i] = 0.2f * std::sin(0.03f * static_cast<float>(i));
+    CHECK(fake.mixChannel(ch1, chIn.data(), chOut.data(), frames, 2) == 0);
+    CHECK(std::memcmp(chIn.data(), chOut.data(), chIn.size() * sizeof(float)) == 0);
+    cs = fp::channelSnapshot();
+    CHECK(cs.reads == 1 && cs.nonSilentReads == 1 && cs.unroutedReads == 0 && cs.badReads == 0);
+
+    // Detach frees the slot; the next channel reuses it.
+    fp::detachChannel(ch1, true);
+    cs = fp::channelSnapshot();
+    CHECK(cs.detached == 1 && cs.inUse == 1);
+    CHECK(fake.channelChainCount() == 1 && fake.channelRemoves() == 1);
+    CHECK(fp::attachChannel(reinterpret_cast<void *>(0x1020)) == slot1);
+
+    // A failed channel add frees the slot and is counted; nothing is left bound.
+    fake.setFailChannelAdd(1);
+    CHECK(fp::attachChannel(reinterpret_cast<void *>(0x1030)) == -1);
+    fake.setFailChannelAdd(0);
+    cs = fp::channelSnapshot();
+    CHECK(cs.attachFailed == 1 && cs.inUse == 2);
+
+    // Exhaust the pool: 2 bound, fill the rest, then one more is refused and counted.
+    int filled = 0;
+    for (int i = 0; i < static_cast<int>(fp::kChannelSlots); ++i) {
+        const void *const ch = reinterpret_cast<void *>(static_cast<std::uintptr_t>(0x2000 + i * 16));
+        if (fp::attachChannel(const_cast<void *>(ch)) >= 0)
+            ++filled;
+    }
+    CHECK(filled == static_cast<int>(fp::kChannelSlots) - 2);
+    CHECK(fp::channelSnapshot().inUse == fp::kChannelSlots);
+    const std::uint64_t noSlotBefore = fp::channelSnapshot().noSlot;
+    CHECK(fp::attachChannel(reinterpret_cast<void *>(0x9000)) == -1);
+    CHECK(fp::channelSnapshot().noSlot == noSlotBefore + 1);
+
+    // Shutdown turns the channel tap off, so no new attaches happen.
+    fp::shutdown();
+    CHECK(fp::channelSnapshot().enabled == false);
+    CHECK(fp::attachChannel(reinterpret_cast<void *>(0x9010)) == -1);
+
     if (g_failures != 0) {
         std::printf("FmodDspProbeLifecycleTest: %d failure(s)\n", g_failures);
         return 1;
     }
-    std::printf("FmodDspProbeLifecycleTest: all checks passed\n%s\n", fp::statusLine().c_str());
+    std::printf("FmodDspProbeLifecycleTest: all checks passed\n%s\n%s\n", fp::statusLine().c_str(),
+                fp::channelStatusLine().c_str());
     return 0;
 }

@@ -97,6 +97,15 @@ jobs:
             -o /tmp/reverb_tail_mixer_tests
           /tmp/reverb_tail_mixer_tests
 
+      - name: Build and run channel DSP pool test (host)
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/tests/ChannelDspPoolTest.cpp \
+            -o /tmp/channel_dsp_pool_tests
+          /tmp/channel_dsp_pool_tests
+
       - name: Build and run FMOD DSP probe tests (host, fake FMOD)
         run: |
           set -euo pipefail

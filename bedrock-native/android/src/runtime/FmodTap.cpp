@@ -147,6 +147,11 @@ Result playSoundDetour(void *system, void *sound, void *group, bool paused, void
     if (kind == classify::Kind::World3D) {
         g_world3D.fetch_add(1, std::memory_order_relaxed);
         FmodTap::noteChannel(channel, name);
+#ifdef SPP_FMOD_DSP_PROBE
+        // Per-channel pass-through DSP for this 3D world voice. A no-op until the
+        // channel tap is enabled, and it never affects the dry audio.
+        fmod_dsp_probe::attachChannel(channel);
+#endif
     } else {
         // 2D, menu/UI, or unknown: never processed. Drop any stale registration
         // for a reused handle.
@@ -383,20 +388,30 @@ void FmodTap::reapFinished() {
     const auto isPlaying = g_isPlaying.load(std::memory_order_acquire);
     if (isPlaying == nullptr)
         return;
-    std::lock_guard<std::mutex> lock(g_mutex);
-    for (auto it = g_channels.begin(); it != g_channels.end();) {
-        bool playing = false;
-        bool dead = false;
-        try {
-            dead = isPlaying(it->first, &playing) != 0 || !playing;
-        } catch (...) {
-            dead = false;
+    std::vector<void *> finished;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        for (auto it = g_channels.begin(); it != g_channels.end();) {
+            bool playing = false;
+            bool dead = false;
+            try {
+                dead = isPlaying(it->first, &playing) != 0 || !playing;
+            } catch (...) {
+                dead = false;
+            }
+            if (dead) {
+                finished.push_back(it->first);
+                it = g_channels.erase(it);
+            } else {
+                ++it;
+            }
         }
-        if (dead)
-            it = g_channels.erase(it);
-        else
-            ++it;
     }
+    // Detach outside g_mutex, so the registry lock and the channel-DSP lock never nest.
+#ifdef SPP_FMOD_DSP_PROBE
+    for (void *channel : finished)
+        fmod_dsp_probe::detachChannel(channel, false);
+#endif
 }
 
 std::uint64_t FmodTap::playSoundCalls() noexcept { return g_playCalls.load(std::memory_order_relaxed); }

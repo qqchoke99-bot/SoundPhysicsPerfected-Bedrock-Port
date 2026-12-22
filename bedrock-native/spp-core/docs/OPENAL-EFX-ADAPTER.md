@@ -175,11 +175,41 @@ transport concern and is not checked by the host test.
   evidence is the FMOD result codes and a non-zero `reads` count with `nonSilent`
   rising while game audio plays.
 
+## Per-channel DSP pass-through (EFX variant only, not yet device-run)
+
+`src/runtime/FmodDspProbe.{h,cpp}` (`attachChannel`/`detachChannel`) and
+`src/runtime/ChannelDspPool.h`. This is the per-channel routing model the user
+chose (SPZR's model: one DSP per explicit 3D channel). The master-bus probe above
+is not replaced.
+
+- A pool of 32 pass-through DSPs is built once, under the FMOD graph lock, on the
+  first attach. Each pooled DSP's create callback writes `slot + 1` into
+  `FMOD_DSP_STATE` plugindata (offset 8). The read callback reads it back. A zero
+  or out-of-range value counts as `unroutedReads`. Audio is copied unchanged either way.
+- `FmodTap`'s `playSound` detour attaches the DSP only to channels it classifies
+  as World3D. UI, 2D, and unknown channels never get one. `reapFinished` detaches
+  finished channels, outside the registry lock.
+- The attach call is `ChannelControl::addDSP(-1, dsp)` on the exported C++
+  symbol, with the graph lock held. The detach call is `removeDSP`. A removal that
+  fails is counted, and the slot is freed anyway, so the pool cannot leak.
+- Off until `setChannelTapEnabled(true)`. The mod turns it on in `enable()` in the
+  EFX variant. `shutdown()` turns it off. Channels already attached keep their
+  pass-through DSP until they finish. The DSP only copies audio, so this is harmless.
+- No wet path yet. The per-slot reverb tail and the multi-source OpenAL renderer
+  come next, after this pass-through is confirmed on device.
+- Device evidence to collect: the `FMOD channel DSP:` status line. `creates=32`,
+  `attached` rising with 3D sounds, `unrouted=0` (this checks plugindata offset 8),
+  `removeFail` near zero, and `reads`/`nonSilent` rising.
+- Host tests: `tests/ChannelDspPoolTest.cpp` (pool logic) and the channel section of
+  `tests/FmodDspProbeLifecycleTest.cpp` (routing, reuse, failed add, exhaustion,
+  shutdown), run against the fake. The fake checks call order, not the ABI.
+
 ## Not done (blocks on-device use)
 
-1. The FMOD DSP that feeds the transport core. The pass-through probe above is
-   built. Its device run must confirm the ABI before the feed is connected. The
-   transport core is host-built and not wired.
+1. The FMOD DSP that feeds the transport core. The master and per-channel
+   pass-through DSPs above are built. Their device runs must confirm the ABI and
+   the plugindata routing before the feed is connected. The transport core is
+   host-built and not wired.
 2. Android NDK build of the `SPP_ENABLE_OPENAL_EFX` target. Not built in this
    sandbox.
 3. The real device send count (`ALC_MAX_AUXILIARY_SENDS`) on Android.

@@ -10,6 +10,7 @@
 
 #include <dlfcn.h>
 
+#include "runtime/ChannelDspPool.h"
 #include "runtime/FmodTap.h"
 
 namespace spp_bedrock::fmod_dsp_probe {
@@ -76,6 +77,14 @@ using GroupRemoveDspFn = FmodResult (*)(FmodChannelGroup *, FmodDsp *);
 using GroupNumDspsFn = FmodResult (*)(FmodChannelGroup *, int *);
 using GroupGetDspFn = FmodResult (*)(FmodChannelGroup *, int, FmodDsp **);
 using DspReleaseFn = FmodResult (*)(FmodDsp *);
+// ChannelControl::addDSP(int, DSP*) and removeDSP(DSP*). The C++ wrappers are
+// what libfmod.so exports; the channel is the implicit `this` argument.
+using ChannelAddDspFn = FmodResult (*)(void *channel, int index, FmodDsp *dsp);
+using ChannelRemoveDspFn = FmodResult (*)(void *channel, FmodDsp *dsp);
+constexpr char kChannelAddDspSymbol[] = "_ZN4FMOD14ChannelControl6addDSPEiPNS_3DSPE";
+constexpr char kChannelRemoveDspSymbol[] = "_ZN4FMOD14ChannelControl9removeDSPEPNS_3DSPE";
+// FMOD_CHANNELCONTROL_DSP_HEAD: insert at the head of the channel's chain (as SPZR does).
+constexpr int kChannelDspHead = -1;
 
 struct Api {
     SystemCreateDspFn createDsp = nullptr;
@@ -151,6 +160,44 @@ FmodResult onReset(void *) noexcept {
 
 FmodResult onRelease(void *) noexcept {
     g_releaseCb.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+
+// ---- Per-channel state. g_chMutex guards the pool, the DSP handles, and the
+// build/resolve flags. The mixer thread never takes it.
+std::mutex g_chMutex;
+ChannelDspPool<kChannelSlots> g_chPool;
+FmodDsp *g_chDsp[kChannelSlots] = {};
+FmodDspDescription g_chDescription{};
+bool g_chResolved = false;
+bool g_chPoolBuilt = false;
+bool g_chPoolFailed = false;
+Api g_chApi;
+ChannelAddDspFn g_chAdd = nullptr;
+ChannelRemoveDspFn g_chRemove = nullptr;
+int g_chPendingSlot = -1; // set under g_chMutex around each create; read by onChannelCreate
+std::atomic<bool> g_chEnabled{false};
+std::atomic<std::uint64_t> g_chAttached{0};
+std::atomic<std::uint64_t> g_chAlreadyBound{0};
+std::atomic<std::uint64_t> g_chAttachFailed{0};
+std::atomic<std::uint64_t> g_chNoSlot{0};
+std::atomic<std::uint64_t> g_chDetached{0};
+std::atomic<std::uint64_t> g_chRemoveFailed{0};
+std::atomic<std::uint64_t> g_chCreateCb{0};
+std::atomic<std::uint64_t> g_chReads{0};
+std::atomic<std::uint64_t> g_chNonSilent{0};
+std::atomic<std::uint64_t> g_chUnrouted{0};
+std::atomic<std::uint64_t> g_chBad{0};
+std::atomic<float> g_chPeak{0.0f};
+
+FmodResult onChannelCreate(void *state) noexcept {
+    g_chCreateCb.fetch_add(1, std::memory_order_relaxed);
+    // FMOD_DSP_STATE layout: instance at 0, plugindata at 8. Store slot + 1 so
+    // a zeroed field means "unrouted".
+    if (state != nullptr && g_chPendingSlot >= 0) {
+        static_cast<void **>(state)[1] =
+            reinterpret_cast<void *>(static_cast<std::uintptr_t>(g_chPendingSlot) + 1);
+    }
     return 0;
 }
 
@@ -313,6 +360,60 @@ int mixerRead(void *, float *inBuffer, float *outBuffer, unsigned int length, in
     return 0;
 }
 
+int channelRead(void *state, float *inBuffer, float *outBuffer, unsigned int length, int inChannels,
+                int *outChannels) noexcept {
+    g_chReads.fetch_add(1, std::memory_order_relaxed);
+    const bool sane = inBuffer != nullptr && outBuffer != nullptr && outChannels != nullptr && inChannels >= 1 &&
+                      static_cast<std::size_t>(inChannels) <= kMaxChannels && length <= kMaxFrames;
+    if (!sane) {
+        g_chBad.fetch_add(1, std::memory_order_relaxed);
+        if (outChannels != nullptr)
+            *outChannels = inChannels;
+        if (outBuffer != nullptr && inChannels >= 1 && static_cast<std::size_t>(inChannels) <= kMaxZeroChannels &&
+            length <= kMaxFrames) {
+            std::memset(outBuffer, 0, static_cast<std::size_t>(length) * inChannels * sizeof(float));
+        }
+        return 0;
+    }
+
+    // Routing check only: the slot is recorded but the audio is not changed here.
+    const auto slotWord = state != nullptr ? reinterpret_cast<std::uintptr_t>(static_cast<void *const *>(state)[1])
+                                           : std::uintptr_t{0};
+    if (slotWord == 0 || slotWord > kChannelSlots)
+        g_chUnrouted.fetch_add(1, std::memory_order_relaxed);
+
+    const std::size_t count = static_cast<std::size_t>(length) * static_cast<std::size_t>(inChannels);
+    float peak = 0.0f;
+    for (std::size_t i = 0; i < count; ++i) {
+        const float magnitude = std::fabs(inBuffer[i]);
+        if (magnitude > peak)
+            peak = magnitude;
+    }
+    if (peak > kSilenceThreshold)
+        g_chNonSilent.fetch_add(1, std::memory_order_relaxed);
+    if (peak > g_chPeak.load(std::memory_order_relaxed))
+        g_chPeak.store(peak, std::memory_order_relaxed);
+
+    *outChannels = inChannels;
+    std::memcpy(outBuffer, inBuffer, count * sizeof(float));
+    return 0;
+}
+
+void resetChannelCountersForTest() noexcept {
+    g_chAttached.store(0);
+    g_chAlreadyBound.store(0);
+    g_chAttachFailed.store(0);
+    g_chNoSlot.store(0);
+    g_chDetached.store(0);
+    g_chRemoveFailed.store(0);
+    g_chCreateCb.store(0);
+    g_chReads.store(0);
+    g_chNonSilent.store(0);
+    g_chUnrouted.store(0);
+    g_chBad.store(0);
+    g_chPeak.store(0.0f);
+}
+
 void resetCountersForTest() noexcept {
     g_createCb.store(0);
     g_resetCb.store(0);
@@ -364,6 +465,7 @@ void resume() noexcept {
 }
 
 void shutdown() noexcept {
+    g_chEnabled.store(false, std::memory_order_release);
     std::lock_guard<std::mutex> lock(g_mutex);
     // Clear the processor first. No callback can be running once the graph lock
     // below is held, so the processor's owner may tear down after this returns.
@@ -431,6 +533,177 @@ std::string statusLine() {
                   static_cast<unsigned long long>(s.nonSilentReads), static_cast<unsigned long long>(s.badReads),
                   static_cast<unsigned long long>(s.processedReads), static_cast<unsigned long long>(s.gatedReads),
                   s.lastLength, s.lastInChannels, s.lastOutChannels, static_cast<double>(s.peak));
+    return buffer;
+}
+
+namespace {
+
+// Caller holds g_chMutex.
+bool resolveChannelApiLocked() {
+    if (!g_chResolved) {
+        g_chResolved = true;
+        void *const library = FmodTap::libraryHandle();
+        if (library != nullptr) {
+            resolveApi(library, g_chApi);
+            g_chAdd = reinterpret_cast<ChannelAddDspFn>(dlsym(library, kChannelAddDspSymbol));
+            g_chRemove = reinterpret_cast<ChannelRemoveDspFn>(dlsym(library, kChannelRemoveDspSymbol));
+        }
+    }
+    return g_chAdd != nullptr && g_chRemove != nullptr && g_chApi.complete();
+}
+
+// Builds the whole pool once, under the FMOD graph lock. Caller holds g_chMutex.
+bool buildPoolLocked(FmodSystem *system) {
+    if (g_chPoolBuilt)
+        return true;
+    if (g_chPoolFailed || system == nullptr)
+        return false;
+
+    std::memset(&g_chDescription, 0, sizeof g_chDescription);
+    g_chDescription.pluginsdkversion = kPluginSdkVersion;
+    std::strncpy(g_chDescription.name, "SPP channel DSP", sizeof g_chDescription.name - 1);
+    g_chDescription.version = 1;
+    g_chDescription.numinputbuffers = 1;
+    g_chDescription.numoutputbuffers = 1;
+    g_chDescription.create = &onChannelCreate;
+    g_chDescription.release = &onRelease;
+    g_chDescription.reset = &onReset;
+    g_chDescription.read = &detail::channelRead;
+
+    if (g_chApi.lockDsp(system) != 0) {
+        g_chPoolFailed = true;
+        return false;
+    }
+    bool ok = true;
+    for (std::size_t i = 0; i < kChannelSlots && ok; ++i) {
+        g_chPendingSlot = static_cast<int>(i);
+        FmodDsp *dsp = nullptr;
+        if (g_chApi.createDsp(system, &g_chDescription, &dsp) != 0 || dsp == nullptr)
+            ok = false;
+        else
+            g_chDsp[i] = dsp;
+    }
+    g_chPendingSlot = -1;
+    g_chApi.unlockDsp(system);
+    if (!ok) {
+        for (std::size_t i = 0; i < kChannelSlots; ++i) {
+            if (g_chDsp[i] != nullptr) {
+                g_chApi.releaseDsp(g_chDsp[i]);
+                g_chDsp[i] = nullptr;
+            }
+        }
+        g_chPoolFailed = true;
+        return false;
+    }
+    g_chPoolBuilt = true;
+    return true;
+}
+
+} // namespace
+
+namespace {
+// Shared by attachChannel and detachChannel for the key-to-slot mapping.
+std::uintptr_t keyOf(void *channel) noexcept { return reinterpret_cast<std::uintptr_t>(channel); }
+} // namespace
+
+void setChannelTapEnabled(bool enabled) noexcept { g_chEnabled.store(enabled, std::memory_order_release); }
+
+int attachChannel(void *fmodChannel) noexcept {
+    if (fmodChannel == nullptr || !g_chEnabled.load(std::memory_order_acquire))
+        return -1;
+    std::lock_guard<std::mutex> lock(g_chMutex);
+    FmodSystem *const system = g_system.load(std::memory_order_acquire);
+    if (!resolveChannelApiLocked() || !buildPoolLocked(system)) {
+        g_chAttachFailed.fetch_add(1, std::memory_order_relaxed);
+        return -1;
+    }
+    const std::uintptr_t key = keyOf(fmodChannel);
+    if (const int bound = g_chPool.find(key); bound != ChannelDspPool<kChannelSlots>::kNone) {
+        g_chAlreadyBound.fetch_add(1, std::memory_order_relaxed);
+        return bound;
+    }
+    const int slot = g_chPool.acquire(key);
+    if (slot == ChannelDspPool<kChannelSlots>::kNone) {
+        g_chNoSlot.fetch_add(1, std::memory_order_relaxed);
+        return -1;
+    }
+    if (g_chApi.lockDsp(system) != 0) {
+        g_chPool.release(slot);
+        g_chAttachFailed.fetch_add(1, std::memory_order_relaxed);
+        return -1;
+    }
+    const int rc = g_chAdd(fmodChannel, kChannelDspHead, g_chDsp[slot]);
+    g_chApi.unlockDsp(system);
+    if (rc != 0) {
+        g_chPool.release(slot);
+        g_chAttachFailed.fetch_add(1, std::memory_order_relaxed);
+        return -1;
+    }
+    g_chAttached.fetch_add(1, std::memory_order_relaxed);
+    return slot;
+}
+
+void detachChannel(void *fmodChannel, bool alive) noexcept {
+    (void)alive; // removal is always attempted; the outcome is counted either way
+    if (fmodChannel == nullptr)
+        return;
+    std::lock_guard<std::mutex> lock(g_chMutex);
+    const int slot = g_chPool.find(keyOf(fmodChannel));
+    if (slot == ChannelDspPool<kChannelSlots>::kNone)
+        return;
+    FmodSystem *const system = g_system.load(std::memory_order_acquire);
+    bool removed = false;
+    if (g_chRemove != nullptr && system != nullptr && g_chApi.lockDsp(system) == 0) {
+        removed = g_chRemove(fmodChannel, g_chDsp[slot]) == 0;
+        g_chApi.unlockDsp(system);
+    }
+    if (removed)
+        g_chDetached.fetch_add(1, std::memory_order_relaxed);
+    else
+        g_chRemoveFailed.fetch_add(1, std::memory_order_relaxed);
+    // The slot is freed even on a failed removal, so the pool cannot leak.
+    g_chPool.release(slot);
+}
+
+ChannelStats channelSnapshot() {
+    ChannelStats s;
+    s.enabled = g_chEnabled.load(std::memory_order_acquire);
+    {
+        std::lock_guard<std::mutex> lock(g_chMutex);
+        s.poolReady = g_chPoolBuilt;
+        s.poolFailed = g_chPoolFailed;
+        s.inUse = static_cast<std::uint32_t>(g_chPool.inUse());
+    }
+    s.attached = g_chAttached.load(std::memory_order_relaxed);
+    s.alreadyBound = g_chAlreadyBound.load(std::memory_order_relaxed);
+    s.attachFailed = g_chAttachFailed.load(std::memory_order_relaxed);
+    s.noSlot = g_chNoSlot.load(std::memory_order_relaxed);
+    s.detached = g_chDetached.load(std::memory_order_relaxed);
+    s.removeFailed = g_chRemoveFailed.load(std::memory_order_relaxed);
+    s.createCallbacks = g_chCreateCb.load(std::memory_order_relaxed);
+    s.reads = g_chReads.load(std::memory_order_relaxed);
+    s.nonSilentReads = g_chNonSilent.load(std::memory_order_relaxed);
+    s.unroutedReads = g_chUnrouted.load(std::memory_order_relaxed);
+    s.badReads = g_chBad.load(std::memory_order_relaxed);
+    s.peak = g_chPeak.load(std::memory_order_relaxed);
+    return s;
+}
+
+std::string channelStatusLine() {
+    const ChannelStats s = channelSnapshot();
+    char buffer[480];
+    std::snprintf(buffer, sizeof buffer,
+                  "FMOD channel DSP: enabled=%d pool=%s inUse=%u/%zu attached=%llu bound=%llu attachFail=%llu "
+                  "noSlot=%llu detached=%llu removeFail=%llu creates=%llu reads=%llu nonSilent=%llu unrouted=%llu "
+                  "bad=%llu peak=%.6f",
+                  s.enabled ? 1 : 0, s.poolFailed ? "failed" : (s.poolReady ? "ready" : "unbuilt"), s.inUse,
+                  kChannelSlots, static_cast<unsigned long long>(s.attached),
+                  static_cast<unsigned long long>(s.alreadyBound), static_cast<unsigned long long>(s.attachFailed),
+                  static_cast<unsigned long long>(s.noSlot), static_cast<unsigned long long>(s.detached),
+                  static_cast<unsigned long long>(s.removeFailed), static_cast<unsigned long long>(s.createCallbacks),
+                  static_cast<unsigned long long>(s.reads), static_cast<unsigned long long>(s.nonSilentReads),
+                  static_cast<unsigned long long>(s.unroutedReads), static_cast<unsigned long long>(s.badReads),
+                  static_cast<double>(s.peak));
     return buffer;
 }
 

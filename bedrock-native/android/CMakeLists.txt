@@ -45,16 +45,18 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../spp-core" "${CMAKE_CURRENT_BINA
 # SPP-owned OpenAL Soft EFX adapter (implements SPP core's ExternalAudioBridgeV1).
 # OFF by default. It is host-tested against OpenAL Soft in CI, but the FMOD-to-
 # OpenAL PCM transport is not verified on device, so the shipped mod does not
-# open a second audio device. When ON, OpenAL Soft is built statically from the
-# pinned release so no second libopenal.so is packaged. The adapter is a separate
-# compilation unit, and SPP core never includes it.
+# open a second audio device. When ON, OpenAL Soft is built as a shared library
+# (libopenal.so) from the pinned release. The shared build keeps its LGPL-2.0
+# terms simple, unlike a static link into the mod. The adapter is a separate
+# compilation unit, and SPP core never includes it. The mod library does not link
+# it yet, so the mod's load path does not depend on libopenal.
 option(SPP_ENABLE_OPENAL_EFX "Build the OpenAL Soft EFX adapter into the mod" OFF)
 if(SPP_ENABLE_OPENAL_EFX)
     set(ALSOFT_UTILS OFF CACHE BOOL "" FORCE)
     set(ALSOFT_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(ALSOFT_TESTS OFF CACHE BOOL "" FORCE)
     set(ALSOFT_INSTALL OFF CACHE BOOL "" FORCE)
-    set(LIBTYPE STATIC CACHE STRING "" FORCE)
+    set(LIBTYPE SHARED CACHE STRING "" FORCE)
     FetchContent_Declare(
         openal_soft
         GIT_REPOSITORY https://github.com/kcat/openal-soft.git

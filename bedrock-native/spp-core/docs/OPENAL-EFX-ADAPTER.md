@@ -15,10 +15,10 @@ or reverb until the transport is built and verified on device.
   real OpenAL Soft library, using the null backend (`ALSOFT_DRIVERS=null`). It
   runs in the `host-tests` CI job against `libopenal-dev`.
 - `bedrock-native/android/CMakeLists.txt`: option `SPP_ENABLE_OPENAL_EFX`
-  (default OFF). When ON, it fetches OpenAL Soft 1.25.2, builds it **statically**
-  so no second `libopenal.so` is packaged, and builds `spp_efx_adapter`. Only the
-  host configure and static build of this block were checked. The Android/NDK
-  build is not verified.
+  (default OFF). When ON, it fetches OpenAL Soft 1.25.2, builds it as a
+  **shared** `libopenal.so`, and builds `spp_efx_adapter`. Only the host configure
+  and build of this block were checked. The Android/NDK build is not verified.
+  The mod library does not link `spp_efx_adapter` yet.
 
 ## Parameter mapping
 
@@ -114,4 +114,7 @@ These files are written against OpenAL Soft's public headers. No SPZR source was
 copied, so the SPZR `GPL-3.0-only AND MIT` notice requirement does not apply to
 them. OpenAL Soft 1.25.2 is fetched and built as a dependency, not copied. Its
 `COPYING` file is the GNU Library General Public License, Version 2 (LGPL-2.0).
-Check that licence before shipping a statically linked build.
+The shared build is the chosen route. Ship the unmodified `libopenal.so` with
+its licence text and source offer. Packaging `libopenal.so` next to the mod, and
+making the dynamic linker find it from the mod's directory, is not verified. Do
+that on device before the adapter is linked into the mod.

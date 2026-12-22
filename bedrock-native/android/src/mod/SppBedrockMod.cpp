@@ -5,6 +5,7 @@
 #include <thread>
 
 #include <dlfcn.h>
+#include <cstddef>
 
 #include <pl/ModMenu.hpp>
 
@@ -24,6 +25,31 @@ bool libraryMapped() {
     dlclose(handle);
     return true;
 }
+
+#ifdef SPP_OPENAL_PROBE
+// EFX variant only. Loads the probe from the mod directory. A failure here disables
+// only the probe. The shipped build has no probe and never reaches this code.
+void runOpenAlProbe(ll::mod::NativeMod &self) {
+    const std::string library = (self.getModDir() / "libspp_openal_probe.so").string();
+    void *handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (handle == nullptr) {
+        self.getLogger().error("OpenAL probe not loaded from {}: {}", library, dlerror());
+        return;
+    }
+    using ProbeFn = int (*)(char *, std::size_t);
+    auto *probe = reinterpret_cast<ProbeFn>(dlsym(handle, "spp_openal_probe"));
+    if (probe == nullptr) {
+        self.getLogger().error("OpenAL probe has no spp_openal_probe symbol: {}", dlerror());
+        dlclose(handle);
+        return;
+    }
+    char report[1024] = {};
+    const int rc = probe(report, sizeof report);
+    self.getLogger().info("OpenAL probe rc={}\n{}", rc, static_cast<const char *>(report));
+    // The handle stays open. The probe has released its OpenAL objects, and
+    // unloading a library that holds the OpenAL device is not needed for the test.
+}
+#endif
 
 } // namespace
 
@@ -53,6 +79,9 @@ bool SppBedrockMod::load() {
     registerMenu();
 
     self.getLogger().info("Loaded {} from {}", self.getName(), self.getModDir().string());
+#ifdef SPP_OPENAL_PROBE
+    runOpenAlProbe(self);
+#endif
     return true;
 }
 

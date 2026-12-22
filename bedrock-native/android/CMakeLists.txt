@@ -72,6 +72,16 @@ if(SPP_ENABLE_OPENAL_EFX)
     target_include_directories(spp_efx_adapter PRIVATE src)
     target_compile_options(spp_efx_adapter PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
     target_link_libraries(spp_efx_adapter PRIVATE OpenAL spp_core)
+
+    # Device gate. Loaded by the mod with dlopen(), so a failure to load
+    # libopenal.so disables only this probe. $ORIGIN makes the loader look for
+    # libopenal.so next to the probe, inside the mod directory. Whether bionic
+    # honours $ORIGIN here is what the device run will show.
+    add_library(spp_openal_probe SHARED src/audio/OpenAlProbe.cpp)
+    target_include_directories(spp_openal_probe PRIVATE src)
+    target_link_libraries(spp_openal_probe PRIVATE spp_efx_adapter OpenAL spp_core)
+    target_link_options(spp_openal_probe PRIVATE "-Wl,-rpath,$ORIGIN")
+    set_target_properties(spp_openal_probe PROPERTIES OUTPUT_NAME "spp_openal_probe")
 endif()
 
 add_library(${MOD_LIBRARY_NAME} SHARED
@@ -116,6 +126,11 @@ if(NOT CMAKE_STRIP)
     message(FATAL_ERROR "CMAKE_STRIP is required to strip the generated library.")
 endif()
 
+if(SPP_ENABLE_OPENAL_EFX)
+    # The mod calls the probe only in this variant.
+    target_compile_definitions(${MOD_LIBRARY_NAME} PRIVATE SPP_OPENAL_PROBE=1)
+endif()
+
 add_custom_command(TARGET ${MOD_LIBRARY_NAME} POST_BUILD
     COMMAND "${CMAKE_STRIP}" --strip-unneeded "$<TARGET_FILE:${MOD_LIBRARY_NAME}>"
     COMMENT "Stripping symbols from $<TARGET_FILE_NAME:${MOD_LIBRARY_NAME}>"
@@ -132,15 +147,29 @@ set(LEVI_PACKAGE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/package")
 set(LEVI_PACKAGE_MOD_DIR "${LEVI_PACKAGE_ROOT}/${MOD_ID}")
 set(LEVI_PACKAGE_FILE "${CMAKE_CURRENT_BINARY_DIR}/${MOD_ID}-${MOD_VERSION}-${CMAKE_ANDROID_ARCH_ABI}.levipack")
 
-add_custom_target(levi_package
+set(LEVI_PACKAGE_COMMANDS
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${LEVI_PACKAGE_ROOT}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${LEVI_PACKAGE_MOD_DIR}"
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${MOD_LIBRARY_NAME}>" "${LEVI_PACKAGE_MOD_DIR}/lib${MOD_LIBRARY_NAME}.so"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" "${LEVI_PACKAGE_MOD_DIR}/manifest.json"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/config" "${LEVI_PACKAGE_MOD_DIR}/config"
+)
+set(LEVI_PACKAGE_DEPENDS ${MOD_LIBRARY_NAME})
+if(SPP_ENABLE_OPENAL_EFX)
+    # The EFX variant carries OpenAL Soft (1.25.2) and the probe next to the mod.
+    list(APPEND LEVI_PACKAGE_COMMANDS
+        # Copy under the SONAME file name. The probe's DT_NEEDED entry uses that name.
+        COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_SONAME_FILE:OpenAL>" "${LEVI_PACKAGE_MOD_DIR}/$<TARGET_SONAME_FILE_NAME:OpenAL>"
+        COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:spp_openal_probe>" "${LEVI_PACKAGE_MOD_DIR}/libspp_openal_probe.so"
+    )
+    list(APPEND LEVI_PACKAGE_DEPENDS OpenAL spp_openal_probe)
+endif()
+
+add_custom_target(levi_package
+    ${LEVI_PACKAGE_COMMANDS}
     COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/package_levi.py" "${LEVI_PACKAGE_FILE}" "${LEVI_PACKAGE_MOD_DIR}"
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-    DEPENDS ${MOD_LIBRARY_NAME}
+    DEPENDS ${LEVI_PACKAGE_DEPENDS}
     COMMENT "Packaging ${MOD_ID} for LeviLauncher"
     VERBATIM
 )

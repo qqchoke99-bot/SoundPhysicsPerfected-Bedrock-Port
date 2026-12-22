@@ -1,8 +1,9 @@
 # SPP-owned OpenAL Soft EFX adapter
 
-Status: **host-tested only.** The adapter and a host-verified PCM transport core
-exist, but neither is wired into the shipped mod. Nothing audible changes on
-device. The FMOD DSP callback that would feed the transport is not built, because
+Status: **host-tested, plus an opt-in device probe.** The adapter and a host-verified
+PCM transport core exist. The shipped mod does not include either. The EFX
+variant (`SPP_ENABLE_OPENAL_EFX=ON`, CI artifact `spp-bedrock-0.1.0-android-arm64-efx`)
+packages OpenAL Soft 1.25.2 and a device probe. Nothing audible changes on device. The FMOD DSP callback that would feed the transport is not built, because
 its ABI is unverified on 1.26.62.1. Do not describe this as EFX parity or as working occlusion
 or reverb until the transport is built and verified on device.
 
@@ -23,6 +24,15 @@ or reverb until the transport is built and verified on device.
   source's dry blocks through the adapter's EFX chain on an
   `ALC_SOFT_loopback` device, and returns the processed samples. `pump()` is the
   worker loop. It runs on a worker thread, never on the mixer thread.
+- `bedrock-native/android/src/audio/OpenAlProbe.cpp`: built as the separate
+  shared library `libspp_openal_probe.so`, only in the EFX variant. The mod
+  `dlopen()`s it from its own directory at load time and logs the report. A
+  failed load disables only the probe. The probe runs the renderer passthrough on
+  a loopback device and reports the OpenAL version the loader actually found.
+  It does not touch FMOD.
+- EFX variant package: `libopenal.so.1` (OpenAL Soft's SONAME file) and
+  `libspp_openal_probe.so` sit beside `libspp_bedrock.so`. The probe's RUNPATH is
+  `$ORIGIN` only, so it finds OpenAL in the mod directory, not in any build path.
 - `bedrock-native/android/tests/PcmBridgeTest.cpp` and `WetRendererTest.cpp`:
   host tests, run in the same CI job. The bridge test also runs under
   ThreadSanitizer.
@@ -149,7 +159,10 @@ transport concern and is not checked by the host test.
    echo.
 5. Whether OpenAL Soft's Android backend (OpenSL/AAudio) can run alongside FMOD's
    output without contention. Until it is shown, the mod must not open this
-   device.
+   device. The probe uses a loopback device and does not open the output device.
+6. Loader lookup on bionic. The `$ORIGIN` RUNPATH and the `dlopen` from the mod
+   directory are verified on glibc only (host). The device run of the probe is
+   the first real test.
 
 ## Licensing
 
@@ -158,6 +171,6 @@ copied, so the SPZR `GPL-3.0-only AND MIT` notice requirement does not apply to
 them. OpenAL Soft 1.25.2 is fetched and built as a dependency, not copied. Its
 `COPYING` file is the GNU Library General Public License, Version 2 (LGPL-2.0).
 The shared build is the chosen route. Ship the unmodified `libopenal.so` with
-its licence text and source offer. Packaging `libopenal.so` next to the mod, and
-making the dynamic linker find it from the mod's directory, is not verified. Do
-that on device before the adapter is linked into the mod.
+its licence text and source offer. The EFX variant packages
+`libopenal.so.1` next to the mod. Bionic's `$ORIGIN` lookup is verified only by
+the device probe, not by this host build.

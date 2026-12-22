@@ -548,13 +548,15 @@ namespace {
 // Caller holds g_chMutex.
 bool resolveChannelApiLocked() {
     if (!g_chResolved) {
-        g_chResolved = true;
+        // Only a known library handle counts as resolved. A null handle on the first
+        // attach is retried on the next one, rather than failing for the whole session.
         void *const library = FmodTap::libraryHandle();
-        if (library != nullptr) {
-            resolveApi(library, g_chApi);
-            g_chAdd = reinterpret_cast<ChannelAddDspFn>(dlsym(library, kChannelAddDspSymbol));
-            g_chRemove = reinterpret_cast<ChannelRemoveDspFn>(dlsym(library, kChannelRemoveDspSymbol));
-        }
+        if (library == nullptr)
+            return false;
+        g_chResolved = true;
+        resolveApi(library, g_chApi);
+        g_chAdd = reinterpret_cast<ChannelAddDspFn>(dlsym(library, kChannelAddDspSymbol));
+        g_chRemove = reinterpret_cast<ChannelRemoveDspFn>(dlsym(library, kChannelRemoveDspSymbol));
     }
     return g_chAdd != nullptr && g_chRemove != nullptr && g_chApi.complete();
 }

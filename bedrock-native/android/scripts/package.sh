@@ -21,6 +21,7 @@ if [[ -z "${ANDROID_NDK_HOME:-}" || ! -f "${ANDROID_NDK_HOME}/build/cmake/androi
     exit 1
 fi
 
+mkdir -p "${BUILD_DIR}"
 cmake -S "${ROOT}" -B "${BUILD_DIR}" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI="${ABI}" \

@@ -41,9 +41,17 @@ class Engine {
         EmitterBlacklisted,
         EmitterOutOfRange,
         EmitterNonFinite,
+        PlayerNoGetter,
+        PlayerCallThrew,
+        PlayerNull,
+        PlayerSameAsClient,
+        PlayerUnreadable,
         Count,
     };
     [[nodiscard]] static std::uint64_t stageCount(Stage stage) noexcept;
+    // Wall time of the last and the slowest trace-and-apply pass, in microseconds.
+    [[nodiscard]] static std::uint64_t lastTraceMicros() noexcept;
+    [[nodiscard]] static std::uint64_t maxTraceMicros() noexcept;
 
   public:
     static std::uint64_t onFrame(void *clientInstance) noexcept;

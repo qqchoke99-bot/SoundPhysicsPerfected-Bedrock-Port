@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <mutex>
@@ -58,6 +59,8 @@ std::atomic<bool> g_installed{false};
 std::atomic<std::uint64_t> g_frames{0};
 std::atomic<std::uint64_t> g_traces{0};
 std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(Engine::Stage::Count)> g_stages{};
+std::atomic<std::uint64_t> g_lastTraceMicros{0};
+std::atomic<std::uint64_t> g_maxTraceMicros{0};
 
 void bump(Engine::Stage stage) noexcept {
     g_stages[static_cast<std::size_t>(stage)].fetch_add(1, std::memory_order_relaxed);
@@ -236,6 +239,10 @@ std::uint64_t Engine::stageCount(Stage stage) noexcept {
     return g_stages[static_cast<std::size_t>(stage)].load(std::memory_order_relaxed);
 }
 
+std::uint64_t Engine::lastTraceMicros() noexcept { return g_lastTraceMicros.load(std::memory_order_relaxed); }
+
+std::uint64_t Engine::maxTraceMicros() noexcept { return g_maxTraceMicros.load(std::memory_order_relaxed); }
+
 std::uint64_t Engine::onFrame(void *clientInstance) noexcept {
     const std::uint64_t frame = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
     if (frame % kTraceEveryFrames != 0)
@@ -251,9 +258,29 @@ std::uint64_t Engine::onFrame(void *clientInstance) noexcept {
         return 0;
     }
 
-    void *player = BedrockWorld::localPlayerForClient(clientInstance);
-    if (player == nullptr) {
+    void *player = nullptr;
+    const auto lookup = BedrockWorld::lookupLocalPlayer(clientInstance, &player);
+    if (lookup != BedrockWorld::PlayerLookup::Ok) {
         bump(Stage::NoPlayer);
+        switch (lookup) {
+        case BedrockWorld::PlayerLookup::NoGetter:
+            bump(Stage::PlayerNoGetter);
+            break;
+        case BedrockWorld::PlayerLookup::CallThrew:
+            bump(Stage::PlayerCallThrew);
+            break;
+        case BedrockWorld::PlayerLookup::Null:
+            bump(Stage::PlayerNull);
+            break;
+        case BedrockWorld::PlayerLookup::SameAsClient:
+            bump(Stage::PlayerSameAsClient);
+            break;
+        case BedrockWorld::PlayerLookup::Unreadable:
+            bump(Stage::PlayerUnreadable);
+            break;
+        case BedrockWorld::PlayerLookup::Ok:
+            break;
+        }
         return 0;
     }
     const auto eye = BedrockWorld::actorEyePosition(player);
@@ -295,6 +322,7 @@ std::uint64_t Engine::onFrame(void *clientInstance) noexcept {
     listener.playerPosition = *eye - Vec3{0.0, 1.62, 0.0};
     listener.boundsCenter = *eye - Vec3{0.0, 0.81, 0.0};
 
+    const auto traceStart = std::chrono::steady_clock::now();
     const auto channels = FmodTap::snapshot();
     std::vector<spp::runtime::SoundEmitter> emitters;
     emitters.reserve(channels.size());
@@ -352,6 +380,11 @@ std::uint64_t Engine::onFrame(void *clientInstance) noexcept {
     }
 
     FmodTap::reapFinished();
+    const auto micros = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - traceStart).count());
+    g_lastTraceMicros.store(micros, std::memory_order_relaxed);
+    if (micros > g_maxTraceMicros.load(std::memory_order_relaxed))
+        g_maxTraceMicros.store(micros, std::memory_order_relaxed);
     return 0;
 }
 

@@ -213,6 +213,11 @@ void SppBedrockMod::watcherLoop() {
             "Emitter filters: noPos={} blacklist={} outOfRange={} nonFinite={}",
             Engine::stageCount(Stage::EmitterNoPosition), Engine::stageCount(Stage::EmitterBlacklisted),
             Engine::stageCount(Stage::EmitterOutOfRange), Engine::stageCount(Stage::EmitterNonFinite));
+        self.getLogger().info(
+            "Player lookup: noGetter={} threw={} null={} sameAsClient={} unreadable={} traceUs(last={} max={})",
+            Engine::stageCount(Stage::PlayerNoGetter), Engine::stageCount(Stage::PlayerCallThrew),
+            Engine::stageCount(Stage::PlayerNull), Engine::stageCount(Stage::PlayerSameAsClient),
+            Engine::stageCount(Stage::PlayerUnreadable), Engine::lastTraceMicros(), Engine::maxTraceMicros());
     }
 }
 

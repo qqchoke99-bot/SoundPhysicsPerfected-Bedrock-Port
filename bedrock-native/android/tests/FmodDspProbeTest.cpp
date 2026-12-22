@@ -39,7 +39,7 @@ static void testPassthroughCopiesExactly() {
         in[i] = std::sin(0.01f * static_cast<float>(i)) * 0.5f;
 
     int outChannels = 0;
-    const int rc = fp::detail::passthroughRead(nullptr, in.data(), out.data(), frames, channels, &outChannels);
+    const int rc = fp::detail::mixerRead(nullptr, in.data(), out.data(), frames, channels, &outChannels);
     CHECK(rc == 0);
     CHECK(outChannels == channels);
     CHECK(std::memcmp(in.data(), out.data(), in.size() * sizeof(float)) == 0);
@@ -59,7 +59,7 @@ static void testSilenceIsNotCountedAsGame() {
     std::vector<float> in(256, 0.0f);
     std::vector<float> out(256, 1.0f);
     int outChannels = 0;
-    CHECK(fp::detail::passthroughRead(nullptr, in.data(), out.data(), 256, 1, &outChannels) == 0);
+    CHECK(fp::detail::mixerRead(nullptr, in.data(), out.data(), 256, 1, &outChannels) == 0);
     const fp::Stats s = fp::snapshot();
     CHECK(s.readCalls == 1);
     CHECK(s.nonSilentReads == 0);
@@ -73,18 +73,18 @@ static void testBadArgumentsAreZeroedAndCounted() {
     int outChannels = 0;
 
     // Null input: output must be zeroed, not left with stale samples.
-    CHECK(fp::detail::passthroughRead(nullptr, nullptr, out.data(), 64, 1, &outChannels) == 0);
+    CHECK(fp::detail::mixerRead(nullptr, nullptr, out.data(), 64, 1, &outChannels) == 0);
     CHECK(out[0] == 0.0f);
 
     // Too many channels.
     // FMOD sizes the output buffer as length * inChannels, so size it that way.
     std::vector<float> in(8 * 16, 0.25f);
     std::vector<float> wide(8 * 16, 3.0f);
-    CHECK(fp::detail::passthroughRead(nullptr, in.data(), wide.data(), 8, 16, &outChannels) == 0);
+    CHECK(fp::detail::mixerRead(nullptr, in.data(), wide.data(), 8, 16, &outChannels) == 0);
     CHECK(wide[0] == 0.0f && wide.back() == 0.0f);
 
     // Frame count over the bound.
-    CHECK(fp::detail::passthroughRead(nullptr, in.data(), wide.data(), 1u << 20, 1, &outChannels) == 0);
+    CHECK(fp::detail::mixerRead(nullptr, in.data(), wide.data(), 1u << 20, 1, &outChannels) == 0);
 
     const fp::Stats s = fp::snapshot();
     CHECK(s.readCalls == 3);
@@ -123,12 +123,67 @@ static void testFailedAttachIsNotRetried() {
     CHECK(line.find("reads=") != std::string::npos);
 }
 
+
+// A processor that records how it was called and writes a marker to the output.
+struct Recorder {
+    int calls = 0;
+    bool lastGated = false;
+    unsigned int lastLength = 0;
+    int lastChannels = 0;
+};
+
+static void recordingRun(void *context, const float *in, float *out, unsigned int length, int channels,
+                         bool gated) noexcept {
+    auto *r = static_cast<Recorder *>(context);
+    ++r->calls;
+    r->lastGated = gated;
+    r->lastLength = length;
+    r->lastChannels = channels;
+    const std::size_t n = static_cast<std::size_t>(length) * static_cast<std::size_t>(channels);
+    for (std::size_t i = 0; i < n; ++i)
+        out[i] = in[i] * 2.0f;
+}
+
+static void testProcessorDispatchAndUiGate() {
+    fp::detail::resetCountersForTest();
+    Recorder rec;
+    const fp::BlockProcessor processor{&recordingRun, &rec};
+    fp::setBlockProcessor(&processor);
+
+    std::vector<float> in(64 * 2, 0.25f), out(64 * 2, 0.0f);
+    int outChannels = 0;
+    CHECK(fp::detail::mixerRead(nullptr, in.data(), out.data(), 64, 2, &outChannels) == 0);
+    CHECK(rec.calls == 1);
+    CHECK(rec.lastLength == 64 && rec.lastChannels == 2);
+    CHECK(!rec.lastGated);
+    CHECK(out[0] == 0.5f && out[127] == 0.5f); // processor output, not a copy
+    CHECK(outChannels == 2);
+
+    // A UI sound just played: the next block is reported as gated.
+    fp::noteUiSound();
+    CHECK(fp::detail::mixerRead(nullptr, in.data(), out.data(), 64, 2, &outChannels) == 0);
+    CHECK(rec.calls == 2);
+    CHECK(rec.lastGated);
+
+    const fp::Stats s = fp::snapshot();
+    CHECK(s.processedReads == 2);
+    CHECK(s.gatedReads == 1);
+
+    // Clearing the processor restores pass-through.
+    fp::setBlockProcessor(nullptr);
+    CHECK(fp::detail::mixerRead(nullptr, in.data(), out.data(), 64, 2, &outChannels) == 0);
+    CHECK(rec.calls == 2);
+    CHECK(out[0] == 0.25f && out[127] == 0.25f);
+    fp::detail::resetCountersForTest();
+}
+
 int main() {
     testPassthroughCopiesExactly();
     testSilenceIsNotCountedAsGame();
     testBadArgumentsAreZeroedAndCounted();
     testNoSystemMeansNoAttach();
     testFailedAttachIsNotRetried();
+    testProcessorDispatchAndUiGate();
     if (g_failures != 0) {
         std::printf("FmodDspProbeTest: %d failure(s)\n", g_failures);
         return 1;

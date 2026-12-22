@@ -86,6 +86,17 @@ jobs:
             -lopenal -o /tmp/wet_renderer_tests
           ALSOFT_DRIVERS=null /tmp/wet_renderer_tests
 
+      - name: Build and run reverb tail mixer tests (host)
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/audio/ReverbTailMixer.cpp \
+            bedrock-native/android/src/audio/PcmBridge.cpp \
+            bedrock-native/android/tests/ReverbTailMixerTest.cpp \
+            -o /tmp/reverb_tail_mixer_tests
+          /tmp/reverb_tail_mixer_tests
+
       - name: Build and run FMOD DSP probe tests (host, fake FMOD)
         run: |
           set -euo pipefail

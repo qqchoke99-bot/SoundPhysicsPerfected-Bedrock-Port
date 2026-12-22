@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 
 #include <dlfcn.h>
@@ -21,16 +22,17 @@ using FmodSystem = void;
 using FmodDsp = void;
 using FmodChannelGroup = void;
 
-// FMOD_PLUGIN_SDK_VERSION as reported by SPZR's header mirror (110). Not verified
-// for 26.62. If it is wrong, FMOD rejects the description with a version error
-// and the probe reports that code. It does not crash.
+// FMOD_PLUGIN_SDK_VERSION as reported by SPZR's header mirror (110). Confirmed
+// by the device run on 1.26.62.1: FMOD accepted the description (createRc=0).
 constexpr unsigned int kPluginSdkVersion = 110;
 constexpr std::size_t kMaxChannels = 8;
-constexpr std::size_t kMaxFrames = 8192;
 // Upper bound for zeroing an unusable output buffer. Larger than kMaxChannels so
 // a surprising channel count still gets silence rather than stale samples.
 constexpr std::size_t kMaxZeroChannels = 32;
+constexpr std::size_t kMaxFrames = 8192;
 constexpr float kSilenceThreshold = 1.0e-5f;
+// How long the processor stays gated after a UI, menu, or 2D sound (SPZR uses 500 ms).
+constexpr std::uint64_t kUiGateNs = 500'000'000ULL;
 
 using DspCreateCb = FmodResult (*)(void *state);
 using DspReleaseCb = FmodResult (*)(void *state);
@@ -68,6 +70,7 @@ using SystemCreateDspFn = FmodResult (*)(FmodSystem *, const FmodDspDescription 
 using SystemLockDspFn = FmodResult (*)(FmodSystem *);
 using SystemGetMasterFn = FmodResult (*)(FmodSystem *, FmodChannelGroup **);
 using SystemGetVersionFn = FmodResult (*)(FmodSystem *, unsigned int *, unsigned int *);
+using SystemGetSoftwareFormatFn = FmodResult (*)(FmodSystem *, int *, int *, int *);
 using GroupAddDspFn = FmodResult (*)(FmodChannelGroup *, int, FmodDsp *);
 using GroupRemoveDspFn = FmodResult (*)(FmodChannelGroup *, FmodDsp *);
 using GroupNumDspsFn = FmodResult (*)(FmodChannelGroup *, int *);
@@ -80,6 +83,7 @@ struct Api {
     SystemLockDspFn unlockDsp = nullptr;
     SystemGetMasterFn getMaster = nullptr;
     SystemGetVersionFn getVersion = nullptr;
+    SystemGetSoftwareFormatFn getSoftwareFormat = nullptr; // optional: sample rate for the path
     GroupAddDspFn addDsp = nullptr;
     GroupRemoveDspFn removeDsp = nullptr;
     GroupNumDspsFn numDsps = nullptr;
@@ -91,6 +95,12 @@ struct Api {
                getDsp && releaseDsp;
     }
 };
+
+std::uint64_t monotonicNs() noexcept {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<std::uint64_t>(ts.tv_sec) * 1'000'000'000ULL + static_cast<std::uint64_t>(ts.tv_nsec);
+}
 
 // Lifecycle state. Guarded by g_mutex. The mixer callback never takes it.
 std::mutex g_mutex;
@@ -106,9 +116,14 @@ std::int32_t g_addRc = -1;
 std::int32_t g_membershipBefore = -1;
 std::int32_t g_membershipAfter = -1;
 std::uint32_t g_fmodVersion = 0;
+std::int32_t g_sampleRate = 0;
 
 // Written by the game thread (noteSystem) and read by the watcher thread (tick).
 std::atomic<FmodSystem *> g_system{nullptr};
+// Written by the game thread (noteUiSound) and read by the mixer (gate).
+std::atomic<std::uint64_t> g_lastUiNs{0};
+// Written by the watcher thread and read by the mixer.
+std::atomic<const BlockProcessor *> g_processor{nullptr};
 
 // Written by FMOD's threads. Read by the watcher thread for status.
 std::atomic<std::uint64_t> g_createCb{0};
@@ -117,6 +132,8 @@ std::atomic<std::uint64_t> g_releaseCb{0};
 std::atomic<std::uint64_t> g_readCalls{0};
 std::atomic<std::uint64_t> g_nonSilent{0};
 std::atomic<std::uint64_t> g_badReads{0};
+std::atomic<std::uint64_t> g_processed{0};
+std::atomic<std::uint64_t> g_gated{0};
 std::atomic<std::uint32_t> g_lastLength{0};
 std::atomic<std::int32_t> g_lastInChannels{0};
 std::atomic<std::int32_t> g_lastOutChannels{0};
@@ -143,6 +160,8 @@ void resolveApi(void *library, Api &api) noexcept {
     api.unlockDsp = reinterpret_cast<SystemLockDspFn>(dlsym(library, "FMOD_System_UnlockDSP"));
     api.getMaster = reinterpret_cast<SystemGetMasterFn>(dlsym(library, "FMOD_System_GetMasterChannelGroup"));
     api.getVersion = reinterpret_cast<SystemGetVersionFn>(dlsym(library, "FMOD_System_GetVersion"));
+    api.getSoftwareFormat =
+        reinterpret_cast<SystemGetSoftwareFormatFn>(dlsym(library, "FMOD_System_GetSoftwareFormat"));
     api.addDsp = reinterpret_cast<GroupAddDspFn>(dlsym(library, "FMOD_ChannelGroup_AddDSP"));
     api.removeDsp = reinterpret_cast<GroupRemoveDspFn>(dlsym(library, "FMOD_ChannelGroup_RemoveDSP"));
     api.numDsps = reinterpret_cast<GroupNumDspsFn>(dlsym(library, "FMOD_ChannelGroup_GetNumDSPs"));
@@ -160,6 +179,7 @@ void attachLocked() {
     g_addRc = -1;
     g_membershipBefore = -1;
     g_membershipAfter = -1;
+    g_sampleRate = 0;
     void *const library = FmodTap::libraryHandle();
     FmodSystem *const system = g_system.load(std::memory_order_acquire);
     if (library == nullptr || system == nullptr)
@@ -173,20 +193,27 @@ void attachLocked() {
     unsigned int build = 0;
     if (g_api.getVersion(system, &version, &build) == 0)
         g_fmodVersion = version;
+    if (g_api.getSoftwareFormat != nullptr) {
+        int sampleRate = 0;
+        int speakerMode = 0;
+        int rawSpeakers = 0;
+        if (g_api.getSoftwareFormat(system, &sampleRate, &speakerMode, &rawSpeakers) == 0)
+            g_sampleRate = sampleRate;
+    }
 
     if (g_api.lockDsp(system) != 0)
         return;
 
     std::memset(&g_description, 0, sizeof g_description);
     g_description.pluginsdkversion = kPluginSdkVersion;
-    std::strncpy(g_description.name, "SPP passthrough probe", sizeof g_description.name - 1);
+    std::strncpy(g_description.name, "SPP master DSP", sizeof g_description.name - 1);
     g_description.version = 1;
     g_description.numinputbuffers = 1;
     g_description.numoutputbuffers = 1;
     g_description.create = &onCreate;
     g_description.release = &onRelease;
     g_description.reset = &onReset;
-    g_description.read = &detail::passthroughRead;
+    g_description.read = &detail::mixerRead;
 
     FmodDsp *dsp = nullptr;
     g_createRc = g_api.createDsp(system, &g_description, &dsp);
@@ -205,8 +232,8 @@ void attachLocked() {
 
     int before = -1;
     g_api.numDsps(master, &before);
-    // Index 0 is the first user slot in the master chain. It is pass-through, so
-    // its position does not change the level.
+    // Index 0 is the first user slot in the master chain. The DSP is pass-through
+    // until a processor is installed, so its position does not change the level.
     g_addRc = g_api.addDsp(master, 0, dsp);
     int after = -1;
     if (g_addRc == 0)
@@ -234,8 +261,8 @@ void attachLocked() {
 
 namespace detail {
 
-int passthroughRead(void *, float *inBuffer, float *outBuffer, unsigned int length, int inChannels,
-                    int *outChannels) noexcept {
+int mixerRead(void *, float *inBuffer, float *outBuffer, unsigned int length, int inChannels,
+              int *outChannels) noexcept {
     g_readCalls.fetch_add(1, std::memory_order_relaxed);
     g_lastLength.store(length, std::memory_order_relaxed);
     g_lastInChannels.store(inChannels, std::memory_order_relaxed);
@@ -263,13 +290,26 @@ int passthroughRead(void *, float *inBuffer, float *outBuffer, unsigned int leng
         if (magnitude > peak)
             peak = magnitude;
     }
-    std::memcpy(outBuffer, inBuffer, count * sizeof(float));
-    *outChannels = inChannels;
-    g_lastOutChannels.store(inChannels, std::memory_order_relaxed);
     if (peak > kSilenceThreshold)
         g_nonSilent.fetch_add(1, std::memory_order_relaxed);
     if (peak > g_peak.load(std::memory_order_relaxed))
         g_peak.store(peak, std::memory_order_relaxed);
+
+    *outChannels = inChannels;
+    g_lastOutChannels.store(inChannels, std::memory_order_relaxed);
+
+    if (const BlockProcessor *processor = g_processor.load(std::memory_order_acquire)) {
+        const std::uint64_t lastUi = g_lastUiNs.load(std::memory_order_relaxed);
+        const std::uint64_t now = monotonicNs();
+        const bool gated = lastUi != 0 && now >= lastUi && now - lastUi < kUiGateNs;
+        processor->run(processor->context, inBuffer, outBuffer, length, inChannels, gated);
+        g_processed.fetch_add(1, std::memory_order_relaxed);
+        if (gated)
+            g_gated.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+
+    std::memcpy(outBuffer, inBuffer, count * sizeof(float));
     return 0;
 }
 
@@ -280,10 +320,14 @@ void resetCountersForTest() noexcept {
     g_readCalls.store(0);
     g_nonSilent.store(0);
     g_badReads.store(0);
+    g_processed.store(0);
+    g_gated.store(0);
     g_lastLength.store(0);
     g_lastInChannels.store(0);
     g_lastOutChannels.store(0);
     g_peak.store(0.0f);
+    g_lastUiNs.store(0);
+    g_processor.store(nullptr);
 }
 
 } // namespace detail
@@ -294,6 +338,13 @@ void noteSystem(void *fmodSystem) noexcept {
     auto *system = static_cast<FmodSystem *>(fmodSystem);
     if (g_system.load(std::memory_order_relaxed) != system)
         g_system.store(system, std::memory_order_release);
+}
+
+void noteUiSound() noexcept { g_lastUiNs.store(monotonicNs(), std::memory_order_relaxed); }
+
+void setBlockProcessor(const BlockProcessor *processor) noexcept {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_processor.store(processor, std::memory_order_release);
 }
 
 bool tick() {
@@ -314,6 +365,9 @@ void resume() noexcept {
 
 void shutdown() noexcept {
     std::lock_guard<std::mutex> lock(g_mutex);
+    // Clear the processor first. No callback can be running once the graph lock
+    // below is held, so the processor's owner may tear down after this returns.
+    g_processor.store(nullptr, std::memory_order_release);
     if (g_state != State::Attached) {
         if (g_state == State::Idle)
             g_state = State::Disabled;
@@ -338,6 +392,7 @@ Stats snapshot() {
     stats.state = g_state;
     stats.systemSeen = g_system.load(std::memory_order_acquire) != nullptr;
     stats.fmodVersion = g_fmodVersion;
+    stats.sampleRate = g_sampleRate;
     stats.createRc = g_createRc;
     stats.groupRc = g_groupRc;
     stats.addRc = g_addRc;
@@ -349,6 +404,8 @@ Stats snapshot() {
     stats.readCalls = g_readCalls.load(std::memory_order_relaxed);
     stats.nonSilentReads = g_nonSilent.load(std::memory_order_relaxed);
     stats.badReads = g_badReads.load(std::memory_order_relaxed);
+    stats.processedReads = g_processed.load(std::memory_order_relaxed);
+    stats.gatedReads = g_gated.load(std::memory_order_relaxed);
     stats.lastLength = g_lastLength.load(std::memory_order_relaxed);
     stats.lastInChannels = g_lastInChannels.load(std::memory_order_relaxed);
     stats.lastOutChannels = g_lastOutChannels.load(std::memory_order_relaxed);
@@ -359,19 +416,20 @@ Stats snapshot() {
 std::string statusLine() {
     const Stats s = snapshot();
     const char *state = s.state == State::Attached   ? "attached"
-                         : s.state == State::Failed   ? "failed"
-                         : s.state == State::Disabled ? "disabled"
-                                                      : "idle";
-    char buffer[512];
+                        : s.state == State::Failed   ? "failed"
+                        : s.state == State::Disabled ? "disabled"
+                                                     : "idle";
+    char buffer[640];
     std::snprintf(buffer, sizeof buffer,
-                  "FMOD DSP probe: state=%s system=%d fmod=0x%08x createRc=%d groupRc=%d addRc=%d "
+                  "FMOD DSP: state=%s system=%d fmod=0x%08x rate=%d createRc=%d groupRc=%d addRc=%d "
                   "members=%d->%d create=%llu reset=%llu release=%llu reads=%llu nonSilent=%llu bad=%llu "
-                  "len=%u in=%d out=%d peak=%.6f",
-                  state, s.systemSeen ? 1 : 0, s.fmodVersion, s.createRc, s.groupRc, s.addRc, s.membershipBefore,
-                  s.membershipAfter, static_cast<unsigned long long>(s.createCallbacks),
+                  "processed=%llu gated=%llu len=%u in=%d out=%d peak=%.6f",
+                  state, s.systemSeen ? 1 : 0, s.fmodVersion, s.sampleRate, s.createRc, s.groupRc, s.addRc,
+                  s.membershipBefore, s.membershipAfter, static_cast<unsigned long long>(s.createCallbacks),
                   static_cast<unsigned long long>(s.resetCallbacks),
                   static_cast<unsigned long long>(s.releaseCallbacks), static_cast<unsigned long long>(s.readCalls),
                   static_cast<unsigned long long>(s.nonSilentReads), static_cast<unsigned long long>(s.badReads),
+                  static_cast<unsigned long long>(s.processedReads), static_cast<unsigned long long>(s.gatedReads),
                   s.lastLength, s.lastInChannels, s.lastOutChannels, static_cast<double>(s.peak));
     return buffer;
 }

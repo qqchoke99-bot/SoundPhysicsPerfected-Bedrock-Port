@@ -35,6 +35,9 @@ class FmodTap {
     static bool install();
     static void uninstall() noexcept;
     [[nodiscard]] static bool installed() noexcept;
+    // Handle of the resolved libfmod.so, or nullptr before install(). Used by the
+    // EFX-only DSP probe to resolve FMOD's C API.
+    [[nodiscard]] static void *libraryHandle() noexcept;
 
     // Copy of the currently tracked channels (game thread only).
     static std::vector<FmodChannelInfo> snapshot();

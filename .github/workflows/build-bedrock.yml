@@ -86,6 +86,25 @@ jobs:
             -lopenal -o /tmp/wet_renderer_tests
           ALSOFT_DRIVERS=null /tmp/wet_renderer_tests
 
+      - name: Build and run FMOD DSP probe tests (host, fake FMOD)
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/runtime/FmodDspProbe.cpp \
+            bedrock-native/android/tests/FmodDspProbeTest.cpp \
+            -o /tmp/fmod_dsp_probe_tests
+          /tmp/fmod_dsp_probe_tests
+          g++ -std=c++20 -Wall -Wextra -Werror -fPIC -shared \
+            bedrock-native/android/tests/FmodDspFakeFmod.cpp \
+            -o /tmp/FmodDspFakeFmod.so
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/runtime/FmodDspProbe.cpp \
+            bedrock-native/android/tests/FmodDspProbeLifecycleTest.cpp \
+            -ldl -o /tmp/fmod_dsp_lifecycle_tests
+          /tmp/fmod_dsp_lifecycle_tests /tmp/FmodDspFakeFmod.so
+
   android-build:
     runs-on: ubuntu-latest
     permissions:

@@ -134,7 +134,10 @@ if(SPP_ENABLE_OPENAL_EFX)
     # The EFX variant links OpenAL Soft statically and calls the probe in-process.
     # --exclude-libs keeps OpenAL's AL/ALC symbols out of the mod's dynamic symbol
     # table, so they cannot clash with other libraries in the process.
-    target_compile_definitions(${MOD_LIBRARY_NAME} PRIVATE SPP_OPENAL_PROBE=1)
+    # The FMOD custom-DSP pass-through probe is part of the same gated transport.
+    # It is compiled only here, so the shipped build has no DSP code.
+    target_sources(${MOD_LIBRARY_NAME} PRIVATE src/runtime/FmodDspProbe.cpp)
+    target_compile_definitions(${MOD_LIBRARY_NAME} PRIVATE SPP_OPENAL_PROBE=1 SPP_FMOD_DSP_PROBE=1)
     target_link_libraries(${MOD_LIBRARY_NAME} PRIVATE spp_efx_adapter OpenAL)
     target_link_options(${MOD_LIBRARY_NAME} PRIVATE "-Wl,--exclude-libs,ALL")
 endif()

@@ -16,6 +16,10 @@
 
 #include "runtime/SourceClassify.hpp"
 
+#ifdef SPP_FMOD_DSP_PROBE
+#include "runtime/FmodDspProbe.h"
+#endif
+
 namespace spp_bedrock {
 namespace {
 
@@ -117,6 +121,9 @@ Result playSoundDetour(void *system, void *sound, void *group, bool paused, void
     const Result result = original(system, sound, group, paused, channelOut);
     if (result != 0 || channelOut == nullptr || *channelOut == nullptr)
         return result;
+#ifdef SPP_FMOD_DSP_PROBE
+    fmod_dsp_probe::noteSystem(system);
+#endif
 
     g_playCalls.fetch_add(1, std::memory_order_relaxed);
     void *const channel = *channelOut;
@@ -249,6 +256,8 @@ void FmodTap::uninstall() noexcept {
 }
 
 bool FmodTap::installed() noexcept { return g_installed.load(std::memory_order_acquire); }
+
+void *FmodTap::libraryHandle() noexcept { return g_library; }
 
 void FmodTap::noteChannel(void *channel, const char *soundName) noexcept {
     if (channel == nullptr)

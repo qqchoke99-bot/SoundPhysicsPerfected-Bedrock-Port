@@ -11,6 +11,9 @@
 
 #include "runtime/Engine.h"
 #include "runtime/FmodTap.h"
+#ifdef SPP_FMOD_DSP_PROBE
+#include "runtime/FmodDspProbe.h"
+#endif
 
 namespace spp_bedrock {
 namespace {
@@ -74,6 +77,9 @@ bool SppBedrockMod::load() {
 
 bool SppBedrockMod::enable() {
     getSelf().getLogger().debug("Enabling...");
+#ifdef SPP_FMOD_DSP_PROBE
+    spp_bedrock::fmod_dsp_probe::resume();
+#endif
     startWatcher();
     return true;
 }
@@ -83,6 +89,9 @@ bool SppBedrockMod::disable() {
     stopWatcher();
     Engine::setActive(false);
     Engine::uninstall();
+#ifdef SPP_FMOD_DSP_PROBE
+    spp_bedrock::fmod_dsp_probe::shutdown();
+#endif
     FmodTap::uninstall();
     return true;
 }
@@ -92,6 +101,9 @@ bool SppBedrockMod::unload() {
     stopWatcher();
     Engine::setActive(false);
     Engine::uninstall();
+#ifdef SPP_FMOD_DSP_PROBE
+    spp_bedrock::fmod_dsp_probe::shutdown();
+#endif
     FmodTap::uninstall();
     mConfigFile.reset();
     return true;
@@ -210,10 +222,18 @@ void SppBedrockMod::watcherLoop() {
 
     // Periodic status so a stalled frame hook or an empty FMOD tap is visible in
     // logcat over time, not just at install.
-    for (int tick = 0; !mWatcherStop.load(std::memory_order_acquire); ++tick) {
-        std::this_thread::sleep_for(std::chrono::seconds(30));
+    // Polls once per second so the EFX-only DSP probe attaches soon after the
+    // first game sound. The status logs still run every 30 seconds.
+    for (int second = 1; !mWatcherStop.load(std::memory_order_acquire); ++second) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
         if (mWatcherStop.load(std::memory_order_acquire))
             break;
+#ifdef SPP_FMOD_DSP_PROBE
+        if (spp_bedrock::fmod_dsp_probe::tick())
+            self.getLogger().info("{}", spp_bedrock::fmod_dsp_probe::statusLine());
+#endif
+        if (second % 30 != 0)
+            continue;
         self.getLogger().info(
             "Status: frames={} traces={} playSoundCalls={} world3D={} excluded={} positioned={}",
             Engine::frameCount(), Engine::traceCount(), FmodTap::playSoundCalls(), FmodTap::world3DCalls(),
@@ -234,6 +254,9 @@ void SppBedrockMod::watcherLoop() {
             Engine::stageCount(Stage::PlayerNoGetter), Engine::stageCount(Stage::PlayerCallThrew),
             Engine::stageCount(Stage::PlayerNull), Engine::stageCount(Stage::PlayerSameAsClient),
             Engine::stageCount(Stage::PlayerUnreadable), Engine::lastTraceMicros(), Engine::maxTraceMicros());
+#ifdef SPP_FMOD_DSP_PROBE
+        self.getLogger().info("{}", spp_bedrock::fmod_dsp_probe::statusLine());
+#endif
     }
 }
 

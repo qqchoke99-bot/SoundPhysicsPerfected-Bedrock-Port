@@ -4,8 +4,7 @@ Status: **host-tested, plus an opt-in device probe.** The adapter and a host-ver
 PCM transport core exist. The shipped mod does not include either. The EFX
 variant (`SPP_ENABLE_OPENAL_EFX=ON`, CI artifact `spp-bedrock-0.1.0-android-arm64-efx`)
 links OpenAL Soft 1.25.2 statically into `libspp_bedrock.so` and includes a device
-probe. The levipack stays a single shared library. Nothing audible changes on device. The FMOD DSP callback that would feed the transport is not built, because
-its ABI is unverified on 1.26.62.1. Do not describe this as EFX parity or as working occlusion
+probe. The levipack stays a single shared library. Nothing audible changes on device. The FMOD DSP pass-through probe (see below) is built into the EFX variant only. It runs a pass-through DSP and does not feed OpenAL. Do not describe this as EFX parity or as working occlusion
 or reverb until the transport is built and verified on device.
 
 ## Where it lives
@@ -145,12 +144,42 @@ allocates three filters per source.
 convention must match what the transport layer provides. That axis mapping is a
 transport concern and is not checked by the host test.
 
+## FMOD DSP pass-through probe (EFX variant only)
+
+`src/runtime/FmodDspProbe.{h,cpp}`, compiled only with `SPP_FMOD_DSP_PROBE`
+(set alongside `SPP_ENABLE_OPENAL_EFX`).
+
+- The FMOD system pointer is taken from the first successful `playSound` call, so
+  the attach happens only after the game plays a sound.
+- The watcher thread calls `tick()` once per second. It attaches once: create the
+  DSP, get the master channel group, add the DSP at index 0, and confirm that the
+  group's DSP count rose by exactly one. A failure at any step releases what was
+  created, reports the FMOD result, and is not retried.
+- The DSP `read` callback copies input to output unchanged. It counts calls,
+  non-silent calls, bad arguments, and peak level. It does not log, allocate,
+  lock, or touch OpenAL. Bad arguments zero the output.
+- `disable()` and `unload()` call `shutdown()`, which removes and releases the DSP.
+  The probe then stays disabled until `enable()` calls `resume()`.
+- The status line appears once when an attach finishes, then every 30 seconds:
+  `FMOD DSP probe: state=... fmod=... createRc=... addRc=... members=before->after ... reads=... nonSilent=... peak=...`.
+- Host tests: `tests/FmodDspProbeTest.cpp` (callback and error paths, ASan clean) and
+  `tests/FmodDspProbeLifecycleTest.cpp` (attach, pass-through, detach, re-attach,
+  failed create, against `tests/FmodDspFakeFmod.cpp`). The fake checks the probe's
+  call order only. It does not prove FMOD's ABI.
+- Symbols used: `FMOD_System_{CreateDSP,LockDSP,UnlockDSP,GetMasterChannelGroup,GetVersion}`,
+  `FMOD_ChannelGroup_{AddDSP,RemoveDSP,GetNumDSPs}`, `FMOD_DSP_Release`. All are
+  exported by the 26.62 `libfmod.so`.
+- Unverified on device: the description layout (read 72, paramdesc 104, userdata 184,
+  padded to 512 bytes), `pluginsdkversion` 110, and the callback semantics. A wrong
+  layout can crash the game. The status line shows how far the attach got. Device
+  evidence is the FMOD result codes and a non-zero `reads` count with `nonSilent`
+  rising while game audio plays.
+
 ## Not done (blocks on-device use)
 
-1. The FMOD DSP that feeds the transport core. The host transport is built, but
-   the FMOD DSP description layout, `read` callback semantics, and lifecycle are
-   still unverified on 1.26.62.1. A device pass-through probe must confirm them
-   first. Until then, no custom DSP is created or attached.
+1. The FMOD DSP that feeds the transport core. The pass-through probe above is
+   built. Its device run must confirm the ABI before the feed is connected. The
+   transport core is host-built and not wired.
 2. Android NDK build of the `SPP_ENABLE_OPENAL_EFX` target. Not built in this
    sandbox.
 3. The real device send count (`ALC_MAX_AUXILIARY_SENDS`) on Android.

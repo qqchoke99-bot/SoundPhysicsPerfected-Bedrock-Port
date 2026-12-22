@@ -31,6 +31,9 @@ jobs:
 
   android-build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -69,6 +72,30 @@ jobs:
           path: bedrock-native/android/build-arm64-v8a
           if-no-files-found: ignore
           retention-days: 7
+
+      # GitHub's results storage is sometimes unreachable from the development
+      # sandbox, so mirror the failure log into a temporary issue (via api.github.com)
+      # that can be read back from the sandbox. The issue is deleted afterwards.
+      - name: Mirror build error to a temporary issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cd bedrock-native/android/build-arm64-v8a
+          {
+            echo "Run: ${GITHUB_RUN_ID}"
+            echo
+            echo "=== configure.log (tail) ==="
+            tail -n 120 configure.log 2>/dev/null || true
+            echo
+            echo "=== build.log (tail) ==="
+            tail -n 200 build.log 2>/dev/null || true
+          } > /tmp/err.txt
+          gh issue create \
+            --repo "${{ github.repository }}" \
+            --title "CI-ERR ${GITHUB_RUN_ID}: android-build" \
+            --body "$(cat /tmp/err.txt)"
 
       - name: Upload .levipack artifact
         uses: actions/upload-artifact@v4

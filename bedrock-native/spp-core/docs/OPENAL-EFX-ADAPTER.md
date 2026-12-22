@@ -3,7 +3,8 @@
 Status: **host-tested, plus an opt-in device probe.** The adapter and a host-verified
 PCM transport core exist. The shipped mod does not include either. The EFX
 variant (`SPP_ENABLE_OPENAL_EFX=ON`, CI artifact `spp-bedrock-0.1.0-android-arm64-efx`)
-packages OpenAL Soft 1.25.2 and a device probe. Nothing audible changes on device. The FMOD DSP callback that would feed the transport is not built, because
+links OpenAL Soft 1.25.2 statically into `libspp_bedrock.so` and includes a device
+probe. The levipack stays a single shared library. Nothing audible changes on device. The FMOD DSP callback that would feed the transport is not built, because
 its ABI is unverified on 1.26.62.1. Do not describe this as EFX parity or as working occlusion
 or reverb until the transport is built and verified on device.
 
@@ -24,23 +25,21 @@ or reverb until the transport is built and verified on device.
   source's dry blocks through the adapter's EFX chain on an
   `ALC_SOFT_loopback` device, and returns the processed samples. `pump()` is the
   worker loop. It runs on a worker thread, never on the mixer thread.
-- `bedrock-native/android/src/audio/OpenAlProbe.cpp`: built as the separate
-  shared library `libspp_openal_probe.so`, only in the EFX variant. The mod
-  `dlopen()`s it from its own directory at load time and logs the report. A
-  failed load disables only the probe. The probe runs the renderer passthrough on
-  a loopback device and reports the OpenAL version the loader actually found.
-  It does not touch FMOD.
-- EFX variant package: `libopenal.so.1` (OpenAL Soft's SONAME file) and
-  `libspp_openal_probe.so` sit beside `libspp_bedrock.so`. The probe's RUNPATH is
-  `$ORIGIN` only, so it finds OpenAL in the mod directory, not in any build path.
+- `bedrock-native/android/src/audio/OpenAlProbe.cpp`: compiled into the mod in the
+  EFX variant only. The mod calls it at load. It runs the renderer passthrough on a
+  loopback device and reports the OpenAL version it found. It does not touch FMOD.
+  It runs in-process, so a crash inside OpenAL would take the game down.
+- EFX variant package: one shared library, `spp_bedrock/libspp_bedrock.so`, with
+  OpenAL Soft linked statically. LeviLauncher accepts one `.so` per levipack, and
+  `scripts/check_levipack.sh` enforces that in CI for both variants. The EFX link
+  uses `--exclude-libs,ALL`, so OpenAL's symbols are not exported from the mod.
 - `bedrock-native/android/tests/PcmBridgeTest.cpp` and `WetRendererTest.cpp`:
   host tests, run in the same CI job. The bridge test also runs under
   ThreadSanitizer.
 - `bedrock-native/android/CMakeLists.txt`: option `SPP_ENABLE_OPENAL_EFX`
-  (default OFF). When ON, it fetches OpenAL Soft 1.25.2, builds it as a
-  **shared** `libopenal.so`, and builds `spp_efx_adapter`. Only the host configure
-  and build of this block were checked. The Android/NDK build is not verified.
-  The mod library does not link `spp_efx_adapter` yet.
+  (default OFF). When ON, it fetches OpenAL Soft 1.25.2 as a **static** library,
+  builds `spp_efx_adapter`, and links both into the mod. The NDK build of this
+  variant passes in CI. The device load is not verified.
 
 ## Parameter mapping
 
@@ -160,9 +159,8 @@ transport concern and is not checked by the host test.
 5. Whether OpenAL Soft's Android backend (OpenSL/AAudio) can run alongside FMOD's
    output without contention. Until it is shown, the mod must not open this
    device. The probe uses a loopback device and does not open the output device.
-6. Loader lookup on bionic. The `$ORIGIN` RUNPATH and the `dlopen` from the mod
-   directory are verified on glibc only (host). The device run of the probe is
-   the first real test.
+6. The EFX levipack has not been loaded on a device yet. Loading the mod with
+   OpenAL linked in is the first real test. The probe output is the evidence.
 
 ## Licensing
 
@@ -170,7 +168,11 @@ These files are written against OpenAL Soft's public headers. No SPZR source was
 copied, so the SPZR `GPL-3.0-only AND MIT` notice requirement does not apply to
 them. OpenAL Soft 1.25.2 is fetched and built as a dependency, not copied. Its
 `COPYING` file is the GNU Library General Public License, Version 2 (LGPL-2.0).
-The shared build is the chosen route. Ship the unmodified `libopenal.so` with
-its licence text and source offer. The EFX variant packages
-`libopenal.so.1` next to the mod. Bionic's `$ORIGIN` lookup is verified only by
-the device probe, not by this host build.
+**The EFX variant links OpenAL Soft statically into `libspp_bedrock.so`.** LeviLauncher
+accepts one `.so` per levipack, so a separate `libopenal.so` is not possible. An
+LGPL-2.0 library linked statically makes the combined mod subject to LGPL-2.0's
+relinking terms. The release must therefore ship the OpenAL Soft source (or the
+object files) and the build scripts, so users can relink with a modified OpenAL.
+The public repository and pinned 1.25.2 tag meet this only if the release
+actually includes them. Confirm this with the project's licence owner before
+any EFX release is published.

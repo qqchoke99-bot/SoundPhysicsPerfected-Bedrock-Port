@@ -120,6 +120,12 @@ jobs:
           set -euo pipefail
           bash ./bedrock-native/android/scripts/package.sh arm64-v8a
 
+      - name: Check .levipack has one shared library
+        run: |
+          set -euo pipefail
+          pkg=$(ls bedrock-native/android/build-arm64-v8a/*.levipack)
+          bash ./bedrock-native/android/scripts/check_levipack.sh "$pkg"
+
       - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -196,15 +202,11 @@ jobs:
           set -euo pipefail
           bash ./bedrock-native/android/scripts/package.sh arm64-v8a
 
-      - name: Check EFX package contents
+      - name: Check EFX package has one shared library
         run: |
           set -euo pipefail
           pkg=$(ls bedrock-native/android/build-arm64-v8a-efx/*.levipack)
-          unzip -Z1 "$pkg"
-          unzip -Z1 "$pkg" | grep -qxF spp_bedrock/libspp_bedrock.so || { echo 'missing libspp_bedrock.so'; exit 1; }
-          unzip -Z1 "$pkg" | grep -qxF spp_bedrock/libspp_openal_probe.so || { echo 'missing libspp_openal_probe.so'; exit 1; }
-          # OpenAL is packaged under its SONAME, which may carry a version suffix.
-          unzip -Z1 "$pkg" | grep -qE '^spp_bedrock/libopenal\.so[.0-9]*$' || { echo 'missing libopenal.so'; exit 1; }
+          bash ./bedrock-native/android/scripts/check_levipack.sh "$pkg"
 
       - name: Upload build logs on failure
         if: failure()

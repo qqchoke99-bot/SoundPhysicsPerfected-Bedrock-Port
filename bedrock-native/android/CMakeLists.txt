@@ -56,7 +56,10 @@ if(SPP_ENABLE_OPENAL_EFX)
     set(ALSOFT_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(ALSOFT_TESTS OFF CACHE BOOL "" FORCE)
     set(ALSOFT_INSTALL OFF CACHE BOOL "" FORCE)
-    set(LIBTYPE SHARED CACHE STRING "" FORCE)
+    # STATIC: a levipack may carry only one shared library, so OpenAL Soft is linked
+    # into libspp_bedrock.so. That makes its LGPL-2.0 terms apply to the mod (see
+    # OPENAL-EFX-ADAPTER.md, Licensing).
+    set(LIBTYPE STATIC CACHE STRING "" FORCE)
     # OpenAL Soft builds C++20 modules when the compiler supports them. On the NDK,
     # Ninja's module scanner then reads the host's libstdc++ headers and fails
     # ('stdbit.h' not found). The adapter needs no modules, so turn them off.
@@ -72,24 +75,17 @@ if(SPP_ENABLE_OPENAL_EFX)
     )
     FetchContent_MakeAvailable(openal_soft)
 
+    # Adapter, PCM bridge, loopback renderer, and the device probe. All are linked
+    # into the mod. Nothing is a separate .so.
     add_library(spp_efx_adapter STATIC
         src/audio/OpenAlEfxAdapter.cpp
         src/audio/PcmBridge.cpp
         src/audio/WetRenderer.cpp
+        src/audio/OpenAlProbe.cpp
     )
     target_include_directories(spp_efx_adapter PRIVATE src)
     target_compile_options(spp_efx_adapter PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
     target_link_libraries(spp_efx_adapter PRIVATE OpenAL spp_core)
-
-    # Device gate. Loaded by the mod with dlopen(), so a failure to load
-    # libopenal.so disables only this probe. $ORIGIN makes the loader look for
-    # libopenal.so next to the probe, inside the mod directory. Whether bionic
-    # honours $ORIGIN here is what the device run will show.
-    add_library(spp_openal_probe SHARED src/audio/OpenAlProbe.cpp)
-    target_include_directories(spp_openal_probe PRIVATE src)
-    target_link_libraries(spp_openal_probe PRIVATE spp_efx_adapter OpenAL spp_core)
-    target_link_options(spp_openal_probe PRIVATE "-Wl,-rpath,$ORIGIN")
-    set_target_properties(spp_openal_probe PROPERTIES OUTPUT_NAME "spp_openal_probe")
 endif()
 
 add_library(${MOD_LIBRARY_NAME} SHARED
@@ -135,8 +131,12 @@ if(NOT CMAKE_STRIP)
 endif()
 
 if(SPP_ENABLE_OPENAL_EFX)
-    # The mod calls the probe only in this variant.
+    # The EFX variant links OpenAL Soft statically and calls the probe in-process.
+    # --exclude-libs keeps OpenAL's AL/ALC symbols out of the mod's dynamic symbol
+    # table, so they cannot clash with other libraries in the process.
     target_compile_definitions(${MOD_LIBRARY_NAME} PRIVATE SPP_OPENAL_PROBE=1)
+    target_link_libraries(${MOD_LIBRARY_NAME} PRIVATE spp_efx_adapter OpenAL)
+    target_link_options(${MOD_LIBRARY_NAME} PRIVATE "-Wl,--exclude-libs,ALL")
 endif()
 
 add_custom_command(TARGET ${MOD_LIBRARY_NAME} POST_BUILD
@@ -163,15 +163,6 @@ set(LEVI_PACKAGE_COMMANDS
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/config" "${LEVI_PACKAGE_MOD_DIR}/config"
 )
 set(LEVI_PACKAGE_DEPENDS ${MOD_LIBRARY_NAME})
-if(SPP_ENABLE_OPENAL_EFX)
-    # The EFX variant carries OpenAL Soft (1.25.2) and the probe next to the mod.
-    list(APPEND LEVI_PACKAGE_COMMANDS
-        # Copy under the SONAME file name. The probe's DT_NEEDED entry uses that name.
-        COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_SONAME_FILE:OpenAL>" "${LEVI_PACKAGE_MOD_DIR}/$<TARGET_SONAME_FILE_NAME:OpenAL>"
-        COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:spp_openal_probe>" "${LEVI_PACKAGE_MOD_DIR}/libspp_openal_probe.so"
-    )
-    list(APPEND LEVI_PACKAGE_DEPENDS OpenAL spp_openal_probe)
-endif()
 
 add_custom_target(levi_package
     ${LEVI_PACKAGE_COMMANDS}

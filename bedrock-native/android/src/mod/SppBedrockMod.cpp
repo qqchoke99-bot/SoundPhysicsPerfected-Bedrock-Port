@@ -202,6 +202,17 @@ void SppBedrockMod::watcherLoop() {
             "Status: frames={} traces={} playSoundCalls={} world3D={} excluded={} positioned={}",
             Engine::frameCount(), Engine::traceCount(), FmodTap::playSoundCalls(), FmodTap::world3DCalls(),
             FmodTap::excludedCalls(), FmodTap::positionedSources());
+        using Stage = Engine::Stage;
+        self.getLogger().info(
+            "Trace stages: cfgOff={} noPlayer={} noEye={} noRegion={} noWorld={} noEmitters={} traced={}",
+            Engine::stageCount(Stage::ConfigOff), Engine::stageCount(Stage::NoPlayer),
+            Engine::stageCount(Stage::NoEye), Engine::stageCount(Stage::NoRegion),
+            Engine::stageCount(Stage::NoWorld), Engine::stageCount(Stage::NoEmitters),
+            Engine::stageCount(Stage::Traced));
+        self.getLogger().info(
+            "Emitter filters: noPos={} blacklist={} outOfRange={} nonFinite={}",
+            Engine::stageCount(Stage::EmitterNoPosition), Engine::stageCount(Stage::EmitterBlacklisted),
+            Engine::stageCount(Stage::EmitterOutOfRange), Engine::stageCount(Stage::EmitterNonFinite));
     }
 }
 

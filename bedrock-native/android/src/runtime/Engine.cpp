@@ -1,6 +1,7 @@
 #include "runtime/Engine.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <mutex>
@@ -56,6 +57,11 @@ std::atomic<bool> g_active{false};
 std::atomic<bool> g_installed{false};
 std::atomic<std::uint64_t> g_frames{0};
 std::atomic<std::uint64_t> g_traces{0};
+std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(Engine::Stage::Count)> g_stages{};
+
+void bump(Engine::Stage stage) noexcept {
+    g_stages[static_cast<std::size_t>(stage)].fetch_add(1, std::memory_order_relaxed);
+}
 
 void *g_updateTarget = nullptr;
 void *g_updateOriginal = nullptr;
@@ -226,6 +232,10 @@ std::uint64_t Engine::frameCount() noexcept { return g_frames.load(std::memory_o
 
 std::uint64_t Engine::traceCount() noexcept { return g_traces.load(std::memory_order_relaxed); }
 
+std::uint64_t Engine::stageCount(Stage stage) noexcept {
+    return g_stages[static_cast<std::size_t>(stage)].load(std::memory_order_relaxed);
+}
+
 std::uint64_t Engine::onFrame(void *clientInstance) noexcept {
     const std::uint64_t frame = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
     if (frame % kTraceEveryFrames != 0)
@@ -236,22 +246,32 @@ std::uint64_t Engine::onFrame(void *clientInstance) noexcept {
         std::lock_guard<std::mutex> lock(g_configMutex);
         config = g_config;
     }
-    if (!config.enabled)
+    if (!config.enabled) {
+        bump(Stage::ConfigOff);
         return 0;
+    }
 
     void *player = BedrockWorld::localPlayerForClient(clientInstance);
-    if (player == nullptr)
+    if (player == nullptr) {
+        bump(Stage::NoPlayer);
         return 0;
+    }
     const auto eye = BedrockWorld::actorEyePosition(player);
-    if (!eye)
+    if (!eye) {
+        bump(Stage::NoEye);
         return 0;
+    }
     void *region = BedrockWorld::regionForClient(clientInstance);
-    if (region == nullptr)
+    if (region == nullptr) {
+        bump(Stage::NoRegion);
         return 0;
+    }
 
     BedrockWorld world(region);
-    if (!world.valid())
+    if (!world.valid()) {
+        bump(Stage::NoWorld);
         return 0;
+    }
 
     const spp::config::SppConfig sppConfig = toSppConfig(config);
 
@@ -279,17 +299,25 @@ std::uint64_t Engine::onFrame(void *clientInstance) noexcept {
     std::vector<spp::runtime::SoundEmitter> emitters;
     emitters.reserve(channels.size());
     for (const auto &channel : channels) {
-        if (!channel.hasPosition)
+        if (!channel.hasPosition) {
+            bump(Stage::EmitterNoPosition);
             continue;
+        }
         if (!channel.soundName.empty() &&
-            spp::runtime::SoundLifecycle::matchesBlacklist(channel.soundName, sppConfig.soundBlacklist))
+            spp::runtime::SoundLifecycle::matchesBlacklist(channel.soundName, sppConfig.soundBlacklist)) {
+            bump(Stage::EmitterBlacklisted);
             continue;
+        }
         const Vec3 position{channel.x, channel.y, channel.z};
-        if (!position.finite())
+        if (!position.finite()) {
+            bump(Stage::EmitterNonFinite);
             continue;
+        }
         if (sppConfig.procRange != -1 &&
-            position.distance(*eye) > static_cast<double>(sppConfig.procRange))
+            position.distance(*eye) > static_cast<double>(sppConfig.procRange)) {
+            bump(Stage::EmitterOutOfRange);
             continue;
+        }
         spp::runtime::SoundEmitter emitter;
         emitter.id = static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(channel.channel));
         emitter.position = position;
@@ -301,12 +329,15 @@ std::uint64_t Engine::onFrame(void *clientInstance) noexcept {
         emitter.masterCategory = false;
         emitters.push_back(emitter);
     }
-    if (emitters.empty())
+    if (emitters.empty()) {
+        bump(Stage::NoEmitters);
         return 0;
+    }
 
     const spp::acoustics::ListenerRayTracer tracer;
     const auto trace = tracer.trace(world, listener, emitters, sppConfig);
     g_traces.fetch_add(1, std::memory_order_relaxed);
+    bump(Stage::Traced);
 
     for (const auto &emitter : emitters) {
         const auto found = trace.emitters.find(emitter.id);

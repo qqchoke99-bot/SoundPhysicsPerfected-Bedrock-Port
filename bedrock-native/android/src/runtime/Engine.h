@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 #include "mod/Config.h"
@@ -25,6 +26,24 @@ class Engine {
 
     [[nodiscard]] static std::uint64_t frameCount() noexcept;
     [[nodiscard]] static std::uint64_t traceCount() noexcept;
+
+    // Per-stage counters for onFrame. Each count is the number of times the
+    // frame reached that stage, so a stalled stage is visible in logcat.
+    enum class Stage : std::size_t {
+        ConfigOff,
+        NoPlayer,
+        NoEye,
+        NoRegion,
+        NoWorld,
+        NoEmitters,
+        Traced,
+        EmitterNoPosition,
+        EmitterBlacklisted,
+        EmitterOutOfRange,
+        EmitterNonFinite,
+        Count,
+    };
+    [[nodiscard]] static std::uint64_t stageCount(Stage stage) noexcept;
 
   public:
     static std::uint64_t onFrame(void *clientInstance) noexcept;

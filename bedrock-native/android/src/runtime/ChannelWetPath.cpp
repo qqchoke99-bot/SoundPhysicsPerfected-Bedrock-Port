@@ -31,6 +31,11 @@ ChannelWetWorker &worker() {
 std::mutex g_controlMutex; // start() and stop() only
 std::atomic<bool> g_running{false};
 
+// Per-trace accounting, for the status line.
+std::atomic<std::uint64_t> g_frames{0};         // applyFrame calls while running
+std::atomic<std::uint64_t> g_framesWithReverb{0};
+std::atomic<std::uint64_t> g_sourceTargets{0};  // channel sources given EFX parameters
+
 // Runs with the FMOD DSP lock held, before addDSP. The bridge slot is live before
 // the DSP can reach the mixer, and the worker renders it from the next tick.
 void onAttached(void *, int slot) noexcept {
@@ -93,6 +98,9 @@ void applyFrame(const std::optional<spp::acoustics::EaxReverbParameters> &reverb
                 const std::vector<std::pair<void *, float>> &muffles) noexcept {
     if (!running() || muffles.empty())
         return;
+    g_frames.fetch_add(1, std::memory_order_relaxed);
+    if (reverb.has_value())
+        g_framesWithReverb.fetch_add(1, std::memory_order_relaxed);
 
     struct Target {
         std::size_t slot;
@@ -107,6 +115,7 @@ void applyFrame(const std::optional<spp::acoustics::EaxReverbParameters> &reverb
     }
     if (targets.empty())
         return;
+    g_sourceTargets.fetch_add(targets.size(), std::memory_order_relaxed);
 
     worker().configure([&](audio::OpenAlEfxAdapter &adapter) {
         for (const auto &target : targets) {
@@ -123,10 +132,22 @@ void applyFrame(const std::optional<spp::acoustics::EaxReverbParameters> &reverb
 
 std::string statusLine() {
     const auto counters = bridge().counters();
-    char buffer[320];
+    // The adapter's capabilities and reload counters are read under the worker lock.
+    bool eaxReverb = false, echo = false, filters = false;
+    std::uint64_t reverbUpdates = 0, alErrors = 0, rejected = 0;
+    worker().configure([&](audio::OpenAlEfxAdapter &adapter) {
+        eaxReverb = adapter.hasEaxReverb();
+        echo = adapter.hasEcho();
+        filters = adapter.hasFilters();
+        reverbUpdates = adapter.stats().sharedReverbUpdates;
+        alErrors = adapter.stats().alErrors;
+        rejected = adapter.stats().rejectedCalls;
+    });
+    char buffer[640];
     std::snprintf(buffer, sizeof buffer,
                   "FMOD wet path: running=%d ticks=%llu renderFail=%llu gapResets=%llu blocks=%llu aligned=%llu "
-                  "startupSilence=%llu passThrough=%llu shapeMismatch=%llu",
+                  "startupSilence=%llu passThrough=%llu shapeMismatch=%llu | frames=%llu withReverb=%llu "
+                  "targets=%llu reverbUpdates=%llu alErrors=%llu rejected=%llu | eaxReverb=%d echo=%d filters=%d",
                   running() ? 1 : 0, static_cast<unsigned long long>(worker().ticks()),
                   static_cast<unsigned long long>(worker().renderFailures()),
                   static_cast<unsigned long long>(worker().gapResets()),
@@ -134,7 +155,12 @@ std::string statusLine() {
                   static_cast<unsigned long long>(counters.aligned),
                   static_cast<unsigned long long>(counters.startupSilence),
                   static_cast<unsigned long long>(counters.passThrough),
-                  static_cast<unsigned long long>(counters.shapeMismatch));
+                  static_cast<unsigned long long>(counters.shapeMismatch),
+                  static_cast<unsigned long long>(g_frames.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(g_framesWithReverb.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(g_sourceTargets.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(reverbUpdates), static_cast<unsigned long long>(alErrors),
+                  static_cast<unsigned long long>(rejected), eaxReverb ? 1 : 0, echo ? 1 : 0, filters ? 1 : 0);
     return buffer;
 }
 

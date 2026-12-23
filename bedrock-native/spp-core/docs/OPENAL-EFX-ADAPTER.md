@@ -206,10 +206,16 @@ is not replaced.
   `tests/FmodDspProbeLifecycleTest.cpp` (routing, reuse, failed add, exhaustion,
   shutdown), run against the fake. The fake checks call order, not the ABI.
 
-## Per-channel wet path (EFX variant, kill switch off by default)
+## Per-channel wet path (EFX variant on by default, shipped build off)
 
-Config key `channelWetPath` (default `false`, read when the mod is enabled). With
-the switch on:
+Config key `channelWetPath`. Default `true` in the EFX build and `false` in the
+shipped build. Read when the mod is enabled. `enable()` logs
+`Channel wet path: requested=... started=...` every time. Per-channel DSPs are
+attached only while the wet path is running. With the switch off, the EFX build
+attaches no channel DSPs at all, so its audio path matches the `ff30812` master
+probe build, which was reported normal on device.
+
+With the switch on:
 
 - `runtime/FmodDspProbe` calls a lifecycle hook under the FMOD DSP lock. The
   bridge slot is activated before `addDSP` and deactivated before `removeDSP`.

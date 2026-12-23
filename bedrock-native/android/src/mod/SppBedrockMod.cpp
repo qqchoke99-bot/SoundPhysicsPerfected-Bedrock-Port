@@ -82,18 +82,22 @@ bool SppBedrockMod::enable() {
     getSelf().getLogger().debug("Enabling...");
 #ifdef SPP_FMOD_DSP_PROBE
     spp_bedrock::fmod_dsp_probe::resume();
-    spp_bedrock::fmod_dsp_probe::setChannelTapEnabled(true);
 #endif
+    bool wetStarted = false;
 #ifdef SPP_OPENAL_PROBE
-    // Kill switch: the wet path stays off unless channelWetPath is set. Off, the
-    // channel DSPs remain plain pass-through.
-    if (mConfig.channelWetPath) {
-        if (spp_bedrock::wetpath::start(48000))
-            getSelf().getLogger().info("Channel wet path started (channelWetPath=true)");
-        else
-            getSelf().getLogger().warn("Channel wet path unavailable; channels stay dry");
-    }
+    // Kill switch. Logged on every enable so the setting is always visible.
+    if (mConfig.channelWetPath)
+        wetStarted = spp_bedrock::wetpath::start(48000);
+    getSelf().getLogger().info("Channel wet path: requested={} started={}", mConfig.channelWetPath, wetStarted);
+    if (mConfig.channelWetPath && !wetStarted)
+        getSelf().getLogger().warn("Channel wet path failed to start; 3D channels stay on FMOD dry");
 #endif
+#ifdef SPP_FMOD_DSP_PROBE
+    // Per-channel DSPs are attached only while the wet path runs. A pass-through
+    // with no consumer changes the game's channels for no benefit.
+    spp_bedrock::fmod_dsp_probe::setChannelTapEnabled(wetStarted);
+#endif
+    (void)wetStarted;
     startWatcher();
     return true;
 }

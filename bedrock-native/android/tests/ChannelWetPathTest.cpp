@@ -110,6 +110,8 @@ int main(int argc, char **argv) {
     unsigned long long ticks = 0;
     CHECK(std::sscanf(status.c_str(), "FMOD wet path: running=%*d ticks=%llu", &ticks) == 1);
     CHECK(ticks > 20); // the worker thread really ran during the feed
+    // While running, the adapter reports EFX capabilities (null backend has EFX).
+    CHECK(status.find("eaxReverb=1 echo=1 filters=1") != std::string::npos);
 
     // Per-frame source EFX: a channel with a slot is applied, an unknown one is skipped.
     const void *const chUnknown = reinterpret_cast<void *>(static_cast<std::uintptr_t>(0x9999));
@@ -120,7 +122,18 @@ int main(int argc, char **argv) {
     reverb.lateReverbGain = 1.0f;
     reverb.sendFilterGain = 1.0f;
     reverb.sendFilterGainHF = 1.0f;
+    const auto framesOf = [](const std::string &line) {
+        unsigned long long value = 0;
+        const char *at = std::strstr(line.c_str(), " frames=");
+        if (at == nullptr || std::sscanf(at, " frames=%llu", &value) != 1)
+            return ~0ULL;
+        return value;
+    };
+    const unsigned long long framesBefore = framesOf(wp::statusLine());
     wp::applyFrame(reverb, {{const_cast<void *>(chWet), 1.0f}});
+    const std::string afterReverb = wp::statusLine();
+    CHECK(framesOf(afterReverb) == framesBefore + 1);
+    CHECK(afterReverb.find(" withReverb=") != std::string::npos);
     // Out-of-range and NaN muffle values are clamped, not passed to OpenAL.
     wp::applyFrame(std::nullopt, {{const_cast<void *>(chWet), 7.0f}});
     wp::applyFrame(std::nullopt, {{const_cast<void *>(chWet), std::nanf("")}});

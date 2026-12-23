@@ -5,9 +5,9 @@
 #include <cstdio>
 #include <string>
 
-#include "spzr_audio/FmodDspAbi.hpp"
-#include "spzr_audio/FmodLookup.hpp"
-#include "spzr_audio/OpenAlEchoEligibility.hpp"
+#include "audio/FmodDspAbi.hpp"
+#include "audio/FmodLookup.hpp"
+#include "audio/OpenAlEchoEligibility.hpp"
 
 static int g_failures = 0;
 #define CHECK(cond)                                                    \

@@ -169,20 +169,20 @@ jobs:
             -lopenal -ldl -o /tmp/channel_wet_path_tests
           ALSOFT_DRIVERS=null /tmp/channel_wet_path_tests /tmp/FmodDspFakeFmod.so
 
-      - name: Verify SPZR vendored sources and compile the audio closure (host, syntax)
+      - name: Verify SPZR vendored sources
         run: |
           set -euo pipefail
           cd bedrock-native/spzr-port
           sha256sum -c --quiet MANIFEST.sha256
-          for f in src/audio/FmodChannelTap.cpp src/audio/FmodMasterEfxBridge.cpp \
-                   src/audio/FmodSourceOcclusion.cpp src/audio/FmodSourceTap.cpp \
-                   src/audio/OpenAlSoftEfx.cpp src/audio/PushSourceRenderer.cpp \
-                   src/spr/AcousticEvaluator.cpp; do
-            g++ -std=c++20 -fsyntax-only -DSPZR_HOST_TEST -DAL_LIBTYPE_STATIC \
-              -DAL_ALEXT_PROTOTYPES -DFMT_HEADER_ONLY=1 -Wall -Wextra \
-              -I include -I src -I host_shim -I vendor/fmt/include \
-              -I vendor/openal/include "$f"
-          done
+
+      - name: Build and run the SPZR host test suite (vendored OpenAL Soft, plain)
+        run: |
+          set -euo pipefail
+          cmake -S bedrock-native/spzr-port -B /tmp/spzr-host-build \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build /tmp/spzr-host-build --parallel 4
+          cd /tmp/spzr-host-build
+          ctest -j4 --timeout 900 --output-on-failure
 
       - name: Build and run SPZR transport header test (host)
         run: |

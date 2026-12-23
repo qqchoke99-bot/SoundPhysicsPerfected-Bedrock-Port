@@ -13,6 +13,7 @@
   "useExplosionResistance": true,
   "shortcutDirectionality": true,
   "reverb": true,
+  "efxChannelWetPath": true,
   "doppler": true,
   "debug": 0,
   "soundBlacklist": [],

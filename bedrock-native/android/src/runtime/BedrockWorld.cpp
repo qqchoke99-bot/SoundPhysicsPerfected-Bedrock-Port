@@ -1,4 +1,7 @@
 #include "runtime/BedrockWorld.h"
+#include "runtime/PointerTag.hpp"
+#include "runtime/StateVector.hpp"
+#include "runtime/BlockKey.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -37,11 +40,11 @@ template <class Fn> Fn vtableFn(const void *object, std::size_t slot) {
     if (object == nullptr || !isReadable(object, sizeof(void *)))
         return nullptr;
     void *vtable = nullptr;
-    std::memcpy(&vtable, object, sizeof(vtable));
+    std::memcpy(&vtable, tag::untagPointer(object), sizeof(vtable));
     if (vtable == nullptr || !isReadable(vtable, (slot + 1) * sizeof(void *)))
         return nullptr;
     void *fn = nullptr;
-    std::memcpy(&fn, static_cast<const std::byte *>(vtable) + slot * sizeof(void *), sizeof(fn));
+    std::memcpy(&fn, static_cast<const std::byte *>(tag::untagPointer(vtable)) + slot * sizeof(void *), sizeof(fn));
     return reinterpret_cast<Fn>(fn);
 }
 
@@ -65,7 +68,7 @@ bool rangesContain(const std::vector<std::pair<std::uintptr_t, std::uintptr_t>> 
 bool isReadable(const void *ptr, std::size_t len) {
     if (ptr == nullptr || len == 0)
         return false;
-    const auto begin = reinterpret_cast<std::uintptr_t>(ptr);
+    const auto begin = tag::untagAddress(reinterpret_cast<std::uintptr_t>(ptr));
     const auto end = begin + len;
     if (end < begin)
         return false;
@@ -107,19 +110,32 @@ void *BedrockWorld::regionForClient(void *clientInstance) {
     return isReadable(region, sizeof(void *)) ? region : nullptr;
 }
 
-void *BedrockWorld::localPlayerForClient(void *clientInstance) {
+BedrockWorld::PlayerLookup BedrockWorld::lookupLocalPlayer(void *clientInstance, void **player) {
+    if (player != nullptr)
+        *player = nullptr;
     const auto fn = vtableFn<GetLocalPlayerFn>(clientInstance, kClientGetLocalPlayerSlot);
     if (fn == nullptr)
-        return nullptr;
-    void *player = nullptr;
+        return PlayerLookup::NoGetter;
+    void *raw = nullptr;
     try {
-        player = fn(clientInstance);
+        raw = fn(clientInstance);
     } catch (...) {
-        return nullptr;
+        return PlayerLookup::CallThrew;
     }
-    if (player == nullptr || player == clientInstance)
-        return nullptr;
-    return isReadable(player, sizeof(void *)) ? player : nullptr;
+    if (raw == nullptr)
+        return PlayerLookup::Null;
+    if (raw == clientInstance)
+        return PlayerLookup::SameAsClient;
+    if (!isReadable(raw, sizeof(void *)))
+        return PlayerLookup::Unreadable;
+    if (player != nullptr)
+        *player = raw;
+    return PlayerLookup::Ok;
+}
+
+void *BedrockWorld::localPlayerForClient(void *clientInstance) {
+    void *player = nullptr;
+    return lookupLocalPlayer(clientInstance, &player) == PlayerLookup::Ok ? player : nullptr;
 }
 
 std::optional<Vec3> BedrockWorld::actorEyePosition(void *actor) {
@@ -127,11 +143,12 @@ std::optional<Vec3> BedrockWorld::actorEyePosition(void *actor) {
         return std::nullopt;
     void *component = nullptr;
     std::memcpy(&component,
-                static_cast<const std::byte *>(actor) + kActorStateVectorOffset, sizeof(component));
-    if (component == nullptr || !isReadable(component, sizeof(Vec3)))
+                static_cast<const std::byte *>(tag::untagPointer(actor)) + kActorStateVectorOffset, sizeof(component));
+    if (component == nullptr || !isReadable(component, sizeof(state::StatePosition)))
         return std::nullopt;
-    Vec3 position{};
-    std::memcpy(&position, component, sizeof(position));
+    state::StatePosition raw{};
+    std::memcpy(&raw, tag::untagPointer(component), sizeof(raw));
+    const Vec3 position{static_cast<double>(raw.x), static_cast<double>(raw.y), static_cast<double>(raw.z)};
     if (!finiteWorld(position))
         return std::nullopt;
     return position;
@@ -143,15 +160,32 @@ bool BedrockWorld::isSolidBlock(int x, int y, int z) const {
     // Keep queries inside the world's vertical range.
     if (y < -64 || y >= 320)
         return false;
-    const auto fn = vtableFn<IsSolidFn>(mBlockSource, kBlockSourceIsSolidSlot);
-    if (fn == nullptr)
-        return false;
+
+    std::uint64_t key = 0;
+    const bool cacheable = blockkey::pack(x, y, z, key);
+    if (cacheable) {
+        const auto cached = mSolidCache.find(key);
+        if (cached != mSolidCache.end())
+            return cached->second;
+    }
+
+    // Resolve the vtable entry once. Failures are not cached, so a later call can retry.
+    if (!mSolidResolved) {
+        const auto resolved = vtableFn<IsSolidFn>(mBlockSource, kBlockSourceIsSolidSlot);
+        if (resolved == nullptr)
+            return false;
+        mSolidFn = reinterpret_cast<void *>(resolved);
+        mSolidResolved = true;
+    }
+    const auto fn = reinterpret_cast<IsSolidFn>(mSolidFn);
     bool solid = false;
     try {
         solid = fn(mBlockSource, BlockPos{x, y, z});
     } catch (...) {
         return false;
     }
+    if (cacheable)
+        mSolidCache.emplace(key, solid);
     return solid;
 }
 

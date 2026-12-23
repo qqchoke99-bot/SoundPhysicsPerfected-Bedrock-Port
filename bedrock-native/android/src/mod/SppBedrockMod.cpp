@@ -5,11 +5,18 @@
 #include <thread>
 
 #include <dlfcn.h>
+#include <cstddef>
 
 #include <pl/ModMenu.hpp>
 
 #include "runtime/Engine.h"
 #include "runtime/FmodTap.h"
+#ifdef SPP_FMOD_DSP_PROBE
+#include "runtime/FmodDspProbe.h"
+#ifdef SPP_OPENAL_PROBE
+#include "runtime/ChannelWetPath.h"
+#endif
+#endif
 
 namespace spp_bedrock {
 namespace {
@@ -24,6 +31,18 @@ bool libraryMapped() {
     dlclose(handle);
     return true;
 }
+
+#ifdef SPP_OPENAL_PROBE
+// EFX variant only. The probe is linked into the mod, so it runs in-process. It
+// does not dlopen anything. A crash inside OpenAL would take the game down with it.
+extern "C" int spp_openal_probe(char *report, std::size_t cap) noexcept;
+
+void runOpenAlProbe(ll::mod::NativeMod &self) {
+    char report[1024] = {};
+    const int rc = spp_openal_probe(report, sizeof report);
+    self.getLogger().info("OpenAL probe rc={}\n{}", rc, static_cast<const char *>(report));
+}
+#endif
 
 } // namespace
 
@@ -53,11 +72,32 @@ bool SppBedrockMod::load() {
     registerMenu();
 
     self.getLogger().info("Loaded {} from {}", self.getName(), self.getModDir().string());
+#ifdef SPP_OPENAL_PROBE
+    runOpenAlProbe(self);
+#endif
     return true;
 }
 
 bool SppBedrockMod::enable() {
     getSelf().getLogger().debug("Enabling...");
+#ifdef SPP_FMOD_DSP_PROBE
+    spp_bedrock::fmod_dsp_probe::resume();
+#endif
+    bool wetStarted = false;
+#ifdef SPP_OPENAL_PROBE
+    // Kill switch. Logged on every enable so the setting is always visible.
+    if (mConfig.efxChannelWetPath)
+        wetStarted = spp_bedrock::wetpath::start(48000);
+    getSelf().getLogger().info("Channel wet path: requested={} started={}", mConfig.efxChannelWetPath, wetStarted);
+    if (mConfig.efxChannelWetPath && !wetStarted)
+        getSelf().getLogger().warn("Channel wet path failed to start; 3D channels stay on FMOD dry");
+#endif
+#ifdef SPP_FMOD_DSP_PROBE
+    // Per-channel DSPs are attached only while the wet path runs. A pass-through
+    // with no consumer changes the game's channels for no benefit.
+    spp_bedrock::fmod_dsp_probe::setChannelTapEnabled(wetStarted);
+#endif
+    (void)wetStarted;
     startWatcher();
     return true;
 }
@@ -67,6 +107,12 @@ bool SppBedrockMod::disable() {
     stopWatcher();
     Engine::setActive(false);
     Engine::uninstall();
+#ifdef SPP_OPENAL_PROBE
+    spp_bedrock::wetpath::stop();
+#endif
+#ifdef SPP_FMOD_DSP_PROBE
+    spp_bedrock::fmod_dsp_probe::shutdown();
+#endif
     FmodTap::uninstall();
     return true;
 }
@@ -76,6 +122,12 @@ bool SppBedrockMod::unload() {
     stopWatcher();
     Engine::setActive(false);
     Engine::uninstall();
+#ifdef SPP_OPENAL_PROBE
+    spp_bedrock::wetpath::stop();
+#endif
+#ifdef SPP_FMOD_DSP_PROBE
+    spp_bedrock::fmod_dsp_probe::shutdown();
+#endif
     FmodTap::uninstall();
     mConfigFile.reset();
     return true;
@@ -191,6 +243,49 @@ void SppBedrockMod::watcherLoop() {
     Engine::setActive(mConfig.enabled);
     self.getLogger().info("Watcher: SPP active (frames={}, traces={})", Engine::frameCount(),
                           Engine::traceCount());
+
+    // Periodic status so a stalled frame hook or an empty FMOD tap is visible in
+    // logcat over time, not just at install.
+    // Polls once per second so the EFX-only DSP probe attaches soon after the
+    // first game sound. The status logs still run every 30 seconds.
+    for (int second = 1; !mWatcherStop.load(std::memory_order_acquire); ++second) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (mWatcherStop.load(std::memory_order_acquire))
+            break;
+#ifdef SPP_FMOD_DSP_PROBE
+        if (spp_bedrock::fmod_dsp_probe::tick())
+            self.getLogger().info("{}", spp_bedrock::fmod_dsp_probe::statusLine());
+#endif
+        if (second % 30 != 0)
+            continue;
+        self.getLogger().info(
+            "Status: frames={} traces={} playSoundCalls={} world3D={} excluded={} positioned={}",
+            Engine::frameCount(), Engine::traceCount(), FmodTap::playSoundCalls(), FmodTap::world3DCalls(),
+            FmodTap::excludedCalls(), FmodTap::positionedSources());
+        using Stage = Engine::Stage;
+        self.getLogger().info(
+            "Trace stages: cfgOff={} noPlayer={} noEye={} noRegion={} noWorld={} noEmitters={} traced={}",
+            Engine::stageCount(Stage::ConfigOff), Engine::stageCount(Stage::NoPlayer),
+            Engine::stageCount(Stage::NoEye), Engine::stageCount(Stage::NoRegion),
+            Engine::stageCount(Stage::NoWorld), Engine::stageCount(Stage::NoEmitters),
+            Engine::stageCount(Stage::Traced));
+        self.getLogger().info(
+            "Emitter filters: noPos={} blacklist={} outOfRange={} nonFinite={}",
+            Engine::stageCount(Stage::EmitterNoPosition), Engine::stageCount(Stage::EmitterBlacklisted),
+            Engine::stageCount(Stage::EmitterOutOfRange), Engine::stageCount(Stage::EmitterNonFinite));
+        self.getLogger().info(
+            "Player lookup: noGetter={} threw={} null={} sameAsClient={} unreadable={} traceUs(last={} max={})",
+            Engine::stageCount(Stage::PlayerNoGetter), Engine::stageCount(Stage::PlayerCallThrew),
+            Engine::stageCount(Stage::PlayerNull), Engine::stageCount(Stage::PlayerSameAsClient),
+            Engine::stageCount(Stage::PlayerUnreadable), Engine::lastTraceMicros(), Engine::maxTraceMicros());
+#ifdef SPP_FMOD_DSP_PROBE
+        self.getLogger().info("{}", spp_bedrock::fmod_dsp_probe::statusLine());
+        self.getLogger().info("{}", spp_bedrock::fmod_dsp_probe::channelStatusLine());
+#endif
+#ifdef SPP_OPENAL_PROBE
+        self.getLogger().info("{}", spp_bedrock::wetpath::statusLine());
+#endif
+    }
 }
 
 } // namespace spp_bedrock

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
 
 #include "spp/math/Vec3.hpp"
 #include "spp/runtime/WorldQuery.hpp"
@@ -27,6 +28,9 @@ class BedrockWorld final : public spp::runtime::WorldQuery {
 
     // Resolves the LocalPlayer for a ClientInstance via getLocalPlayer (slot 31).
     static void *localPlayerForClient(void *clientInstance);
+    // Same lookup, reporting why it failed (for per-reason diagnostics).
+    enum class PlayerLookup : std::uint8_t { Ok, NoGetter, CallThrew, Null, SameAsClient, Unreadable };
+    static PlayerLookup lookupLocalPlayer(void *clientInstance, void **player);
 
     // Reads the actor eye position through StateVectorComponent (+0x228).
     // Returns std::nullopt for null/unreadable/non-finite results.
@@ -44,9 +48,14 @@ class BedrockWorld final : public spp::runtime::WorldQuery {
 
   private:
     // BlockSource::isSolidBlockingBlock(BlockPos const&) via vtable slot 54.
+    // Resolved once per instance; results are cached for this instance's
+    // lifetime (one frame's trace), since the world does not change within it.
     [[nodiscard]] bool isSolidBlock(int x, int y, int z) const;
 
     void *mBlockSource = nullptr;
+    mutable void *mSolidFn = nullptr;
+    mutable bool mSolidResolved = false;
+    mutable std::unordered_map<std::uint64_t, bool> mSolidCache;
 };
 
 // True when [ptr, ptr+len) lies inside a readable mapping of this process.

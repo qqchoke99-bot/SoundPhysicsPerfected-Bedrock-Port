@@ -31,9 +31,9 @@ struct ModConfig {
     // Kill switch for the per-channel OpenAL wet path. On in the EFX test build,
     // off in the shipped build. Read when the mod is enabled.
 #ifdef SPP_OPENAL_PROBE
-    bool channelWetPath = true;
+    bool efxChannelWetPath = true;
 #else
-    bool channelWetPath = false;
+    bool efxChannelWetPath = false;
 #endif
     bool doppler = true;
     int debug = 0; // spp::config::DebugType
@@ -91,7 +91,7 @@ template <> struct pl::config::Schema<spp_bedrock::ModConfig> {
                     .description = "Snap to true position when line of sight is clear."};
         if (name == "reverb")
             return {.title = "Reverb", .description = "Room reverb telemetry (DSP output pending in 0.1.0)."};
-        if (name == "channelWetPath")
+        if (name == "efxChannelWetPath")
             return {.title = "Channel wet path", .description = "Renders reverb through OpenAL per 3D channel. On in the EFX build, off in the shipped build. Read when the mod is enabled."};
         if (name == "doppler")
             return {.title = "Doppler", .description = "Pitch shift for moving sounds."};

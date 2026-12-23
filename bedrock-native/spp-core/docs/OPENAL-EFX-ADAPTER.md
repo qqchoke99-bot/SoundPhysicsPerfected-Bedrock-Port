@@ -208,8 +208,10 @@ is not replaced.
 
 ## Per-channel wet path (EFX variant on by default, shipped build off)
 
-Config key `channelWetPath`. Default `true` in the EFX build and `false` in the
-shipped build. Read when the mod is enabled. `enable()` logs
+Config key `efxChannelWetPath`. Default `true` in the EFX build and `false` in the
+shipped build. Read when the mod is enabled. It was renamed from `channelWetPath`
+because a config file written by the earlier build kept the old `false` value.
+A file without the new key picks up the build default. `enable()` logs
 `Channel wet path: requested=... started=...` every time. Per-channel DSPs are
 attached only while the wet path is running. With the switch off, the EFX build
 attaches no channel DSPs at all, so its audio path matches the `ff30812` master

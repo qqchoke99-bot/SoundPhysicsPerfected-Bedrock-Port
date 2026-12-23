@@ -2,7 +2,7 @@
 
 // Connects the per-channel FMOD DSP path to the OpenAL wet worker (EFX variant).
 //
-// Off unless the mod config sets channelWetPath (kill switch, default off). When
+// Off unless the mod config sets efxChannelWetPath (kill switch, on in the EFX build). When
 // on, each attached 3D world channel's DSP output is the OpenAL-rendered block
 // for that channel (the openal_full design). FMOD's own dry for that channel is
 // replaced by that block. When the rendered block is not ready, the output is

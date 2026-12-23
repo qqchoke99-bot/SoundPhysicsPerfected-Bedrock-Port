@@ -374,7 +374,7 @@ std::uint64_t Engine::onFrame(void *clientInstance) noexcept {
     bump(Stage::Traced);
 
 #ifdef SPP_OPENAL_PROBE
-    // Wet path (kill switch: channelWetPath). Collected per channel, applied once below.
+    // Wet path (kill switch: efxChannelWetPath). Collected per channel, applied once below.
     const bool wetOn = spp_bedrock::wetpath::running();
     std::vector<std::pair<void *, float>> wetMuffles;
     if (wetOn)

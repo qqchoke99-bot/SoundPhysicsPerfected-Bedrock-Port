@@ -169,6 +169,15 @@ jobs:
             -lopenal -ldl -o /tmp/channel_wet_path_tests
           ALSOFT_DRIVERS=null /tmp/channel_wet_path_tests /tmp/FmodDspFakeFmod.so
 
+      - name: Build and run SPZR transport header test (host)
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/tests/SpzrTransportTest.cpp \
+            -ldl -o /tmp/spzr_transport_tests
+          /tmp/spzr_transport_tests
+
   android-build:
     runs-on: ubuntu-latest
     permissions:

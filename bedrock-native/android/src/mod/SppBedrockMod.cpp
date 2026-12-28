@@ -85,11 +85,15 @@ bool SppBedrockMod::enable() {
 #endif
     bool wetStarted = false;
 #ifdef SPP_OPENAL_PROBE
-    // Kill switch. Logged on every enable so the setting is always visible.
-    if (mConfig.efxChannelWetPath)
+    // The EFX build always requests the wet path. The persisted efxChannelWetPath
+    // value was read here before, and a saved false (device log: requested=false)
+    // kept the wet path off, so the saved value is no longer read.
+    constexpr bool wetRequested = true;
+    if (wetRequested)
         wetStarted = spp_bedrock::wetpath::start(48000);
-    getSelf().getLogger().info("Channel wet path: requested={} started={}", mConfig.efxChannelWetPath, wetStarted);
-    if (mConfig.efxChannelWetPath && !wetStarted)
+    getSelf().getLogger().info("Channel wet path: requested={} started={} (forced in EFX build)",
+                               wetRequested, wetStarted);
+    if (wetRequested && !wetStarted)
         getSelf().getLogger().warn("Channel wet path failed to start; 3D channels stay on FMOD dry");
 #endif
 #ifdef SPP_FMOD_DSP_PROBE

@@ -48,3 +48,13 @@ CI runs the plain build. The sanitizer lane is not yet in CI.
 - Acoustic source of truth: SPZR's `spr::` model or SPP's `spp-core` (`RoomReverb`, `ListenerRayTracer`). A full port means `spr` drives and `spp-core` output is retired on the audio path. Confirm before slice 3.
 - Device game build: confirm the exact Bedrock version and library hash on the test device (needed for slice 4).
 - Echo policy: SPZR's `OpenAlEchoEligibility` gates echo on a known screen, HUD, enclosed space, and no UI sound within 600 ms. This is SPZR product policy and is adopted as-is in the port unless the user says otherwise.
+
+## Target (user, 2026-12-28)
+
+- Minecraft Bedrock **1.26.62.1** on arm64. SPZR's **Newer Support** edition is the 26.62 path (`SPZR_NEWER_SUPPORT=ON`, `SPZR_TARGET_2670=OFF`). Its 26.62 bindings (`kRequestLeaveGameDecoy2662`, `copyBlockShape2662`) apply. The 26.70 path is not the target.
+
+## Device fix in progress (2026-12-28)
+
+- Device logcat (screenshot 20261223_123315): `Channel wet path: requested=false started=false` and `FMOD wet path: running=0 ticks=0`. The EFX build was installed, but a persisted config value turned the wet path off.
+- Fix: the EFX build always requests the wet path. The persisted `efxChannelWetPath` is no longer read in `SppBedrockMod::enable()`. The log line says `(forced in EFX build)`.
+- Tombstone `..._1.7.3__org.levimc.launcher.native.xcrash.txt` (22 Dec 18:21) is a SIGSEGV in `pl::modmenu::registerModule`. It predates the preloader pin `cc08b40`, which is the fix recorded in `CMakeLists.txt`.

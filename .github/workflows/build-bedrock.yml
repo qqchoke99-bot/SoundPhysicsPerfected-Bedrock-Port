@@ -29,6 +29,170 @@ jobs:
             -o /tmp/spp_core_tests
           /tmp/spp_core_tests
 
+      - name: Build and run FMOD source classifier and pointer tag tests
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror \
+            -I bedrock-native/android/src \
+            bedrock-native/android/tests/SourceClassifyTest.cpp \
+            -o /tmp/source_classify_tests
+          /tmp/source_classify_tests
+          g++ -std=c++20 -Wall -Wextra -Werror \
+            -I bedrock-native/android/src \
+            bedrock-native/android/tests/PointerTagTest.cpp \
+            -o /tmp/pointer_tag_tests
+          /tmp/pointer_tag_tests
+          g++ -std=c++20 -Wall -Wextra -Werror \
+            -I bedrock-native/android/src \
+            bedrock-native/android/tests/BlockKeyTest.cpp \
+            -o /tmp/block_key_tests
+          /tmp/block_key_tests
+          g++ -std=c++20 -Wall -Wextra -Werror \
+            -I bedrock-native/spp-core/include \
+            bedrock-native/spp-core/src/runtime/WorldQuery.cpp \
+            bedrock-native/spp-core/tests/permeation_exit_tests.cpp \
+            -o /tmp/permeation_exit_tests
+          /tmp/permeation_exit_tests
+
+      - name: Build and run OpenAL EFX adapter tests (OpenAL Soft, null backend)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y
+          sudo apt-get install -y libopenal-dev
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread \
+            -I bedrock-native/spp-core/include \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/audio/OpenAlEfxAdapter.cpp \
+            bedrock-native/android/src/audio/WetRenderer.cpp \
+            bedrock-native/android/src/audio/PcmBridge.cpp \
+            bedrock-native/spp-core/src/runtime/ExternalAudioBridge.cpp \
+            bedrock-native/android/tests/OpenAlEfxAdapterTest.cpp \
+            -lopenal -o /tmp/openal_efx_adapter_tests
+          ALSOFT_DRIVERS=null /tmp/openal_efx_adapter_tests
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/audio/PcmBridge.cpp \
+            bedrock-native/android/tests/PcmBridgeTest.cpp \
+            -o /tmp/pcm_bridge_tests
+          /tmp/pcm_bridge_tests
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/spp-core/include \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/audio/OpenAlEfxAdapter.cpp \
+            bedrock-native/android/src/audio/WetRenderer.cpp \
+            bedrock-native/android/src/audio/PcmBridge.cpp \
+            bedrock-native/spp-core/src/runtime/ExternalAudioBridge.cpp \
+            bedrock-native/android/tests/WetRendererTest.cpp \
+            -lopenal -o /tmp/wet_renderer_tests
+          ALSOFT_DRIVERS=null /tmp/wet_renderer_tests
+
+      - name: Build and run reverb tail mixer tests (host)
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/audio/ReverbTailMixer.cpp \
+            bedrock-native/android/src/audio/PcmBridge.cpp \
+            bedrock-native/android/tests/ReverbTailMixerTest.cpp \
+            -o /tmp/reverb_tail_mixer_tests
+          /tmp/reverb_tail_mixer_tests
+
+      - name: Build and run channel DSP pool test (host)
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/tests/ChannelDspPoolTest.cpp \
+            -o /tmp/channel_dsp_pool_tests
+          /tmp/channel_dsp_pool_tests
+
+      - name: Build and run per-channel bridge and wet worker tests (OpenAL Soft, null backend)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y
+          sudo apt-get install -y libopenal-dev
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/audio/ChannelBridge.cpp \
+            bedrock-native/android/src/audio/PcmBridge.cpp \
+            bedrock-native/android/tests/ChannelBridgeTest.cpp \
+            -o /tmp/channel_bridge_tests
+          /tmp/channel_bridge_tests
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/spp-core/include \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/audio/ChannelBridge.cpp \
+            bedrock-native/android/src/audio/ChannelWetWorker.cpp \
+            bedrock-native/android/src/audio/OpenAlEfxAdapter.cpp \
+            bedrock-native/android/src/audio/WetRenderer.cpp \
+            bedrock-native/android/src/audio/PcmBridge.cpp \
+            bedrock-native/spp-core/src/runtime/ExternalAudioBridge.cpp \
+            bedrock-native/android/tests/ChannelWetWorkerTest.cpp \
+            -lopenal -o /tmp/channel_wet_worker_tests
+          ALSOFT_DRIVERS=null /tmp/channel_wet_worker_tests
+
+      - name: Build and run FMOD DSP probe tests (host, fake FMOD)
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/runtime/FmodDspProbe.cpp \
+            bedrock-native/android/tests/FmodDspProbeTest.cpp \
+            -o /tmp/fmod_dsp_probe_tests
+          /tmp/fmod_dsp_probe_tests
+          g++ -std=c++20 -Wall -Wextra -Werror -fPIC -shared \
+            bedrock-native/android/tests/FmodDspFakeFmod.cpp \
+            -o /tmp/FmodDspFakeFmod.so
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            bedrock-native/android/src/runtime/FmodDspProbe.cpp \
+            bedrock-native/android/tests/FmodDspProbeLifecycleTest.cpp \
+            -ldl -o /tmp/fmod_dsp_lifecycle_tests
+          /tmp/fmod_dsp_lifecycle_tests /tmp/FmodDspFakeFmod.so
+
+      - name: Build and run channel wet path test (host, fake FMOD, OpenAL null backend)
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/android/src \
+            -I bedrock-native/spp-core/include \
+            bedrock-native/android/src/runtime/FmodDspProbe.cpp \
+            bedrock-native/android/src/runtime/ChannelWetPath.cpp \
+            bedrock-native/android/src/audio/ChannelBridge.cpp \
+            bedrock-native/android/src/audio/ChannelWetWorker.cpp \
+            bedrock-native/android/src/audio/OpenAlEfxAdapter.cpp \
+            bedrock-native/android/src/audio/WetRenderer.cpp \
+            bedrock-native/android/src/audio/PcmBridge.cpp \
+            bedrock-native/spp-core/src/runtime/ExternalAudioBridge.cpp \
+            bedrock-native/spp-core/src/acoustics/RoomReverb.cpp \
+            bedrock-native/android/tests/ChannelWetPathTest.cpp \
+            -lopenal -ldl -o /tmp/channel_wet_path_tests
+          ALSOFT_DRIVERS=null /tmp/channel_wet_path_tests /tmp/FmodDspFakeFmod.so
+
+      - name: Verify SPZR vendored sources
+        run: |
+          set -euo pipefail
+          cd bedrock-native/spzr-port
+          sha256sum -c --quiet MANIFEST.sha256
+
+      - name: Build and run the SPZR host test suite (vendored OpenAL Soft, plain)
+        run: |
+          set -euo pipefail
+          cmake -S bedrock-native/spzr-port -B /tmp/spzr-host-build \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build /tmp/spzr-host-build --parallel 4
+          cd /tmp/spzr-host-build
+          ctest -j4 --timeout 900 --output-on-failure
+
+      - name: Build and run SPZR transport header test (host)
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror -pthread -O1 \
+            -I bedrock-native/spzr-port/src \
+            bedrock-native/android/tests/SpzrTransportTest.cpp \
+            -ldl -o /tmp/spzr_transport_tests
+          /tmp/spzr_transport_tests
+
   android-build:
     runs-on: ubuntu-latest
     permissions:
@@ -62,6 +226,12 @@ jobs:
         run: |
           set -euo pipefail
           bash ./bedrock-native/android/scripts/package.sh arm64-v8a
+
+      - name: Check .levipack has one shared library
+        run: |
+          set -euo pipefail
+          pkg=$(ls bedrock-native/android/build-arm64-v8a/*.levipack)
+          bash ./bedrock-native/android/scripts/check_levipack.sh "$pkg"
 
       - name: Upload build logs on failure
         if: failure()
@@ -99,5 +269,87 @@ jobs:
         with:
           name: spp-bedrock-0.1.0-android-arm64
           path: bedrock-native/android/build-arm64-v8a/*.levipack
+          if-no-files-found: error
+          retention-days: 30
+
+  android-build-efx:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ninja-build unzip
+
+      - name: Download Android NDK r28c (28.2.13676358)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/ndk.zip \
+            https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
+          unzip -q /tmp/ndk.zip -d "$HOME/ndk"
+          echo "ANDROID_NDK_HOME=$HOME/ndk/android-ndk-r28c" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$HOME/ndk/android-ndk-r28c" >> "$GITHUB_PATH"
+          "$HOME/ndk/android-ndk-r28c/ndk/ndk-version" || true
+
+      - name: Show tool versions
+        run: |
+          cmake --version
+          ninja --version
+          "$ANDROID_NDK_HOME/ndk/ndk-build" --version 2>/dev/null || true
+
+      - name: Build EFX .levipack (OpenAL Soft 1.25.2 + device probe)
+        env:
+          EXTRA_CMAKE_ARGS: -DSPP_ENABLE_OPENAL_EFX=ON
+          BUILD_SUFFIX: -efx
+        run: |
+          set -euo pipefail
+          bash ./bedrock-native/android/scripts/package.sh arm64-v8a
+
+      - name: Check EFX package has one shared library
+        run: |
+          set -euo pipefail
+          pkg=$(ls bedrock-native/android/build-arm64-v8a-efx/*.levipack)
+          bash ./bedrock-native/android/scripts/check_levipack.sh "$pkg"
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spp-bedrock-efx-build-logs
+          path: bedrock-native/android/build-arm64-v8a-efx
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # GitHub's results/blob storage is sometimes unreachable from the dev
+      # sandbox, so mirror the failure log into a commit comment (stored in the
+      # main GitHub DB, reachable via api.github.com) that the sandbox can read.
+      - name: Mirror EFX build error to a commit comment
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cd bedrock-native/android/build-arm64-v8a-efx
+          {
+            echo "Run: ${GITHUB_RUN_ID}"
+            echo
+            echo "=== configure.log (tail) ==="
+            tail -n 150 configure.log 2>/dev/null || true
+            echo
+            echo "=== build.log (tail) ==="
+            tail -n 250 build.log 2>/dev/null || true
+          } > /tmp/err.txt
+          gh api -X POST "repos/${{ github.repository }}/commits/${GITHUB_SHA}/comments" \
+            -f body="$(cat /tmp/err.txt)"
+
+      - name: Upload .levipack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: spp-bedrock-0.1.0-android-arm64-efx
+          path: bedrock-native/android/build-arm64-v8a-efx/*.levipack
           if-no-files-found: error
           retention-days: 30

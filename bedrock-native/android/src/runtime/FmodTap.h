@@ -35,6 +35,9 @@ class FmodTap {
     static bool install();
     static void uninstall() noexcept;
     [[nodiscard]] static bool installed() noexcept;
+    // Handle of the resolved libfmod.so, or nullptr before install(). Used by the
+    // EFX-only DSP probe to resolve FMOD's C API.
+    [[nodiscard]] static void *libraryHandle() noexcept;
 
     // Copy of the currently tracked channels (game thread only).
     static std::vector<FmodChannelInfo> snapshot();
@@ -48,9 +51,14 @@ class FmodTap {
 
     [[nodiscard]] static std::uint64_t playSoundCalls() noexcept;
     [[nodiscard]] static std::uint64_t positionedSources() noexcept;
+    // Explicit 3D world channels seen (eligible for SPP).
+    [[nodiscard]] static std::uint64_t world3DCalls() noexcept;
+    // 2D, menu/UI, or unknown-mode channels seen (never processed).
+    [[nodiscard]] static std::uint64_t excludedCalls() noexcept;
 
   public:
     static void noteChannel(void *channel, const char *soundName) noexcept;
+    static void excludeChannel(void *channel) noexcept;
     static void notePosition(void *channel, float x, float y, float z, float vx, float vy, float vz,
                              bool hasVelocity) noexcept;
 

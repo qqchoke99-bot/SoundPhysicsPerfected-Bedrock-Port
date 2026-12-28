@@ -22,13 +22,16 @@ endif()
 
 include(FetchContent)
 
-# Pinned preloader SDK. LeviLauncher 1.7.3 ships preloader-android 0.2.2
-# (see LiteLDev/LeviLauncher-Android v1.7.3 submodule pin), so the mod is
-# built against exactly that tag.
+# Pinned preloader SDK. Must be the exact commit LeviLauncher 1.7.3 ships
+# (its app/src/main/cpp/preloader submodule pin, cc08b40 = "0.2.3-15").
+# Do NOT use the 0.2.2 tag: its pl::modmenu::ModuleInfo lacks the onKeybind
+# member that the shipped preloader expects, so registerModule() read past our
+# struct and crashed (SIGSEGV in pl::modmenu::registerModule, tombstone of
+# 1.7.3). Mod Menu V2 schema is only present in this newer commit.
 FetchContent_Declare(
     preloader_android
     GIT_REPOSITORY https://github.com/LiteLDev/preloader-android.git
-    GIT_TAG 0.2.2
+    GIT_TAG cc08b40a31471d3e2dedb267f5f17b28da2b0604
 )
 FetchContent_MakeAvailable(preloader_android)
 
@@ -38,6 +41,54 @@ set(LEVI_PRELOADER_INCLUDE_DIR "${preloader_android_SOURCE_DIR}/include")
 # SPP algorithm core (host-tested, platform independent).
 set(SPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../spp-core" "${CMAKE_CURRENT_BINARY_DIR}/spp-core")
+
+# SPP-owned OpenAL Soft EFX adapter (implements SPP core's ExternalAudioBridgeV1).
+# OFF by default. It is host-tested against OpenAL Soft in CI, but the FMOD-to-
+# OpenAL PCM transport is not verified on device, so the shipped mod does not
+# open a second audio device. When ON, OpenAL Soft is built as a shared library
+# (libopenal.so) from the pinned release. The shared build keeps its LGPL-2.0
+# terms simple, unlike a static link into the mod. The adapter is a separate
+# compilation unit, and SPP core never includes it. The mod library does not link
+# it yet, so the mod's load path does not depend on libopenal.
+option(SPP_ENABLE_OPENAL_EFX "Build the OpenAL Soft EFX adapter into the mod" OFF)
+if(SPP_ENABLE_OPENAL_EFX)
+    set(ALSOFT_UTILS OFF CACHE BOOL "" FORCE)
+    set(ALSOFT_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(ALSOFT_TESTS OFF CACHE BOOL "" FORCE)
+    set(ALSOFT_INSTALL OFF CACHE BOOL "" FORCE)
+    # STATIC: a levipack may carry only one shared library, so OpenAL Soft is linked
+    # into libspp_bedrock.so. That makes its LGPL-2.0 terms apply to the mod (see
+    # OPENAL-EFX-ADAPTER.md, Licensing).
+    set(LIBTYPE STATIC CACHE STRING "" FORCE)
+    # OpenAL Soft builds C++20 modules when the compiler supports them. On the NDK,
+    # Ninja's module scanner then reads the host's libstdc++ headers and fails
+    # ('stdbit.h' not found). The adapter needs no modules, so turn them off.
+    set(ALSOFT_ENABLE_MODULES OFF CACHE BOOL "" FORCE)
+    # CMake's own "import std" support also adds a std module synth target, which
+    # hits the same host-header scan. Disable it and the source scanner as well.
+    set(CMAKE_CXX_MODULE_STD OFF)
+    set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+    FetchContent_Declare(
+        openal_soft
+        GIT_REPOSITORY https://github.com/kcat/openal-soft.git
+        GIT_TAG 1.25.2
+    )
+    FetchContent_MakeAvailable(openal_soft)
+
+    # Adapter, PCM bridge, loopback renderer, and the device probe. All are linked
+    # into the mod. Nothing is a separate .so.
+    add_library(spp_efx_adapter STATIC
+        src/audio/OpenAlEfxAdapter.cpp
+        src/audio/PcmBridge.cpp
+        src/audio/WetRenderer.cpp
+        src/audio/OpenAlProbe.cpp
+        src/audio/ChannelBridge.cpp
+        src/audio/ChannelWetWorker.cpp
+    )
+    target_include_directories(spp_efx_adapter PRIVATE src)
+    target_compile_options(spp_efx_adapter PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden)
+    target_link_libraries(spp_efx_adapter PRIVATE OpenAL spp_core)
+endif()
 
 add_library(${MOD_LIBRARY_NAME} SHARED
     src/main.cpp
@@ -81,6 +132,18 @@ if(NOT CMAKE_STRIP)
     message(FATAL_ERROR "CMAKE_STRIP is required to strip the generated library.")
 endif()
 
+if(SPP_ENABLE_OPENAL_EFX)
+    # The EFX variant links OpenAL Soft statically and calls the probe in-process.
+    # --exclude-libs keeps OpenAL's AL/ALC symbols out of the mod's dynamic symbol
+    # table, so they cannot clash with other libraries in the process.
+    # The FMOD custom-DSP pass-through probe is part of the same gated transport.
+    # It is compiled only here, so the shipped build has no DSP code.
+    target_sources(${MOD_LIBRARY_NAME} PRIVATE src/runtime/FmodDspProbe.cpp src/runtime/ChannelWetPath.cpp)
+    target_compile_definitions(${MOD_LIBRARY_NAME} PRIVATE SPP_OPENAL_PROBE=1 SPP_FMOD_DSP_PROBE=1)
+    target_link_libraries(${MOD_LIBRARY_NAME} PRIVATE spp_efx_adapter OpenAL)
+    target_link_options(${MOD_LIBRARY_NAME} PRIVATE "-Wl,--exclude-libs,ALL")
+endif()
+
 add_custom_command(TARGET ${MOD_LIBRARY_NAME} POST_BUILD
     COMMAND "${CMAKE_STRIP}" --strip-unneeded "$<TARGET_FILE:${MOD_LIBRARY_NAME}>"
     COMMENT "Stripping symbols from $<TARGET_FILE_NAME:${MOD_LIBRARY_NAME}>"
@@ -97,15 +160,20 @@ set(LEVI_PACKAGE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/package")
 set(LEVI_PACKAGE_MOD_DIR "${LEVI_PACKAGE_ROOT}/${MOD_ID}")
 set(LEVI_PACKAGE_FILE "${CMAKE_CURRENT_BINARY_DIR}/${MOD_ID}-${MOD_VERSION}-${CMAKE_ANDROID_ARCH_ABI}.levipack")
 
-add_custom_target(levi_package
+set(LEVI_PACKAGE_COMMANDS
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${LEVI_PACKAGE_ROOT}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${LEVI_PACKAGE_MOD_DIR}"
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${MOD_LIBRARY_NAME}>" "${LEVI_PACKAGE_MOD_DIR}/lib${MOD_LIBRARY_NAME}.so"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" "${LEVI_PACKAGE_MOD_DIR}/manifest.json"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/config" "${LEVI_PACKAGE_MOD_DIR}/config"
+)
+set(LEVI_PACKAGE_DEPENDS ${MOD_LIBRARY_NAME})
+
+add_custom_target(levi_package
+    ${LEVI_PACKAGE_COMMANDS}
     COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/package_levi.py" "${LEVI_PACKAGE_FILE}" "${LEVI_PACKAGE_MOD_DIR}"
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-    DEPENDS ${MOD_LIBRARY_NAME}
+    DEPENDS ${LEVI_PACKAGE_DEPENDS}
     COMMENT "Packaging ${MOD_ID} for LeviLauncher"
     VERBATIM
 )
